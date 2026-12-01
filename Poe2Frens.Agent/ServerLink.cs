@@ -17,7 +17,7 @@ static class ServerLink
     /// <summary>Null dacă serverul e găsit și ne recunoaște; altfel, mesajul pentru utilizator.</summary>
     public static async Task<string?> EnsureAsync(Settings settings)
     {
-        if (string.IsNullOrWhiteSpace(settings.ServerUrl) || !await IsServerAsync(settings.ServerUrl))
+        if (string.IsNullOrWhiteSpace(settings.ServerUrl) || await ProbeAsync(settings.ServerUrl) is { } failure && LogProbe(settings.ServerUrl, failure))
         {
             var found = await DiscoverAsync();
             if (found is null)
@@ -31,6 +31,7 @@ static class ServerLink
         }
 
         var (name, status) = await WhoAmIAsync(settings);
+        if (name is null) Log.Warn($"Serverul nu ne-a spus cine suntem (whoami: {(status == 0 ? "fără răspuns" : $"HTTP {status}")}).");
         if (name is null)
             return status == 401
                 ? "Serverul nu te recunoaște. Conectează-te prin Tailscale (sau cere un token adminului)."
@@ -38,23 +39,32 @@ static class ServerLink
 
         if (name != settings.FriendName)
         {
+            Log.Info($"Serverul ne recunoaște ca „{name}”.");
             settings.FriendName = name;
             settings.Save();
         }
         return null;
     }
 
-    public static async Task<bool> IsServerAsync(string baseUrl)
+    public static async Task<bool> IsServerAsync(string baseUrl) => await ProbeAsync(baseUrl) is null;
+
+    /// <summary>Null dacă la adresa dată e un server PoE2 Frens; altfel, de ce nu.</summary>
+    static async Task<string?> ProbeAsync(string baseUrl)
     {
         try
         {
             var body = JsonNode.Parse(await Http.GetStringAsync(baseUrl.TrimEnd('/') + "/api/health"));
-            return body?["app"]?.GetValue<string>() == "poe2frens";
+            return body?["app"]?.GetValue<string>() == "poe2frens" ? null : "răspunde, dar nu e un server PoE2 Frens";
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
-        {
-            return false;
-        }
+        catch (TaskCanceledException) { return "nu răspunde (timeout)"; }
+        catch (HttpRequestException ex) { return ex.StatusCode is { } code ? $"HTTP {(int)code}" : ex.Message; }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return "răspuns invalid"; }
+    }
+
+    static bool LogProbe(string url, string failure)
+    {
+        Log.Warn($"Serverul {url} {failure}. Îl caut prin Tailscale.");
+        return true;
     }
 
     static async Task<(string? Name, int Status)> WhoAmIAsync(Settings settings)
@@ -78,6 +88,7 @@ static class ServerLink
     static async Task<string?> DiscoverAsync()
     {
         var peers = await OnlinePeersAsync();
+        Log.Info($"Caut serverul pe {peers.Count} aparate Tailscale online.");
         if (peers.Count == 0) return null;
 
         var candidates = peers.Select(ip => $"http://{ip}:{DefaultPort}").ToList();
@@ -88,6 +99,7 @@ static class ServerLink
             tasks.Remove(done);
             if (await done is { } url) return url;
         }
+        Log.Warn("Niciun aparat din Tailscale nu răspunde ca server PoE2 Frens pe portul " + DefaultPort + ".");
         return null;
     }
 

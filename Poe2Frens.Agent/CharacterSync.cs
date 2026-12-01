@@ -46,11 +46,15 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
         var problem = await ServerLink.EnsureAsync(config);
         var result = await RunCoreAsync(serverReady: problem is null);
         if (problem is not null) return result with { ServerProblem = problem };
-        return result with { ServerProblem = await ReportSyncAsync(config, result) };
+
+        var (serverProblem, sendLogs) = await ReportSyncAsync(config, result);
+        if (sendLogs) await LogUpload.SendAsync(config, "cerut de admin");
+        return result with { ServerProblem = serverProblem };
     }
 
     /// <summary>Anunță serverul că agentul e activ, ca site-ul să arate ultima sincronizare și când nu s-a schimbat nimic.</summary>
-    static async Task<string?> ReportSyncAsync(Settings config, SyncResult result)
+    /// <summary>Întoarce problema cu serverul (sau null) și dacă adminul a cerut logurile.</summary>
+    static async Task<(string? Problem, bool SendLogs)> ReportSyncAsync(Settings config, SyncResult result)
     {
         var status = result.Status switch
         {
@@ -61,7 +65,7 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
         };
         try
         {
-            var payload = new JsonObject { ["status"] = status, ["agentVersion"] = Application.ProductVersion };
+            var payload = new JsonObject { ["status"] = status, ["agentVersion"] = Application.ProductVersion, ["detail"] = result.Error };
             using var request = new HttpRequestMessage(HttpMethod.Post, config.ServerUrl.TrimEnd('/') + "/api/sync")
             {
                 Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"),
@@ -70,16 +74,20 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
             if (!string.IsNullOrWhiteSpace(config.ApiToken))
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiToken);
             using var response = await Http.SendAsync(request);
-            if (response.IsSuccessStatusCode) return null;
+            if (response.IsSuccessStatusCode)
+            {
+                var answer = JsonNode.Parse(await response.Content.ReadAsStringAsync());
+                return (null, answer?["sendLogs"]?.GetValue<bool>() == true);
+            }
             Log.Warn($"Serverul a răspuns {(int)response.StatusCode} la anunțul de sincronizare.");
-            return response.StatusCode == System.Net.HttpStatusCode.Unauthorized
+            return (response.StatusCode == System.Net.HttpStatusCode.Unauthorized
                 ? "Serverul nu acceptă token-ul din config.json. Cere un token nou."
-                : $"Serverul a răspuns cu eroare ({(int)response.StatusCode}).";
+                : $"Serverul a răspuns cu eroare ({(int)response.StatusCode}).", false);
         }
         catch (Exception ex)
         {
             Log.Warn($"Nu am putut anunța serverul: {ex.Message}");
-            return "Serverul grupului nu răspunde. Verifică dacă Tailscale e pornit.";
+            return ("Serverul grupului nu răspunde. Verifică dacă Tailscale e pornit.", false);
         }
     }
 
@@ -94,7 +102,7 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
             if (refs.Count == 0) return new SyncResult(SyncStatus.NoCharactersFound);
 
             var state = LoadState();
-            int changed = 0, sent = 0;
+            int changed = 0, sent = 0, fetchErrors = 0;
             var serverReachable = serverReady;   // după prima trimitere eșuată nu mai încercăm în runda asta
             var config = settings();
 
@@ -103,7 +111,16 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
                 var (status, _, body) = await session.FetchAsync(DetailPath(character.Id));
                 if (status != 200)
                 {
-                    Log.Warn($"{character.Name} ({character.Id}): HTTP {status}");
+                    fetchErrors++;
+                    Log.Warn($"{character.Name} ({character.Id}): pathofexile2.com a răspuns HTTP {status}" + status switch
+                    {
+                        0 => " (fără răspuns: rețea sau pagina nu s-a încărcat)",
+                        401 or 403 => " (sesiunea PoE a expirat?)",
+                        429 => " (prea multe cereri: GGG ne limitează)",
+                        >= 500 => " (eroare pe serverele GGG)",
+                        _ => "",
+                    });
+                    if (status == 429) break;
                     continue;
                 }
 
@@ -137,7 +154,9 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
             }
 
             SaveState(state);
-            return new SyncResult(SyncStatus.Ok, refs.Count, changed, sent);
+            if (fetchErrors > 0) Log.Warn($"{fetchErrors} din {refs.Count} personaje nu s-au putut citi de pe pathofexile2.com.");
+            if (serverReady && !serverReachable) Log.Warn("Trimiterea la server s-a oprit după prima eroare; reîncerc la următoarea sincronizare.");
+            return new SyncResult(SyncStatus.Ok, refs.Count, changed, sent, fetchErrors > 0 ? $"{fetchErrors} personaje necitite" : null);
         }
         catch (Exception ex)
         {
@@ -257,8 +276,14 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
             if (!string.IsNullOrWhiteSpace(config.ApiToken))
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiToken);
             using var response = await Http.SendAsync(request);
-            if (response.IsSuccessStatusCode) return true;
-            Log.Warn($"Serverul a răspuns {(int)response.StatusCode} pentru {data["name"]}.");
+            if (response.IsSuccessStatusCode)
+            {
+                var stored = JsonNode.Parse(await response.Content.ReadAsStringAsync())?["stored"]?.GetValue<bool>() == true;
+                Log.Info($"{data["name"]}: trimis la server ({(stored ? "snapshot nou" : "deja exista")}).");
+                return true;
+            }
+            Log.Warn($"Serverul a răspuns {(int)response.StatusCode} pentru {data["name"]}" +
+                     (response.StatusCode == System.Net.HttpStatusCode.Conflict ? " (personajul e al altui prieten)." : "."));
         }
         catch (Exception ex)
         {

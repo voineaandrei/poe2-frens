@@ -18,6 +18,14 @@ Pornește odată cu Windows (se poate opri din meniul din tray).
 
 Datele agentului stau în `%LOCALAPPDATA%\Poe2Frens` (setări, loguri, snapshot-uri locale).
 
+## Loguri
+
+Logul e în `%LOCALAPPDATA%\Poe2Frens\logs`, câte un fișier pe zi, păstrat 14 zile. Token-urile nu apar în el.
+
+Dacă ceva nu merge, din meniul din tray: **Trimite logurile la server**. Se trimit doar ultimele 3 zile de log,
+fără token-uri, fără numele contului Windows și fără cookie-uri sau alte fișiere. Adminul serverului poate cere
+și el logurile; atunci agentul le trimite singur la următoarea sincronizare.
+
 ## Build
 
 ```powershell

@@ -46,6 +46,7 @@ sealed class TrayApp : ApplicationContext
             new ToolStripMenuItem("Login Path of Exile 2...", null, async (_, _) => await _session.ShowLoginWindowAsync()),
             new ToolStripMenuItem("Serverul grupului...", null, async (_, _) => { if (ShowSetup()) await SyncAsync("după setarea serverului"); }),
             new ToolStripMenuItem("Deschide folderul de date", null, (_, _) => OpenPath(AppPaths.Root)),
+            new ToolStripMenuItem("Trimite logurile la server", null, async (_, _) => await SendLogsAsync()),
             new ToolStripMenuItem("Setări (config.json)", null, (_, _) => OpenPath(AppPaths.ConfigFile)),
             _autostartItem,
             new ToolStripSeparator(),
@@ -125,6 +126,7 @@ sealed class TrayApp : ApplicationContext
         _statusItem.Text = "Se sincronizează...";
         Log.Info($"Sincronizare ({reason})");
         var openLogin = false;
+        var started = DateTime.UtcNow;
 
         try
         {
@@ -134,7 +136,7 @@ sealed class TrayApp : ApplicationContext
             {
                 case SyncStatus.Ok:
                     _statusItem.Text = $"Ultima sincronizare {DateTime.Now:HH:mm}: {result.Characters} personaje, {result.Changed} schimbate";
-                    Log.Info($"Gata: {result.Characters} personaje, {result.Changed} schimbate, {result.Sent} trimise.");
+                    Log.Info($"Gata în {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Characters} personaje, {result.Changed} schimbate, {result.Sent} trimise.");
                     break;
                 case SyncStatus.NeedsLogin:
                     _statusItem.Text = "Trebuie să te loghezi";
@@ -147,6 +149,7 @@ sealed class TrayApp : ApplicationContext
                     break;
                 default:
                     _statusItem.Text = $"Eroare: {result.Error}";
+                    Log.Warn($"Sincronizare eșuată după {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Error}");
                     break;
             }
             UpdateServerStatus(result.ServerProblem);
@@ -160,6 +163,14 @@ sealed class TrayApp : ApplicationContext
 
         // La prima pornire fără sesiune, deschidem direct fereastra de login.
         if (openLogin) await _session.ShowLoginWindowAsync();
+    }
+
+    async Task SendLogsAsync()
+    {
+        _settings = Settings.Load();
+        var problem = await LogUpload.SendAsync(_settings, "din meniu");
+        _tray.ShowBalloonTip(4000, "PoE2 Frens", problem ?? "Logurile au fost trimise la serverul grupului.",
+            problem is null ? ToolTipIcon.Info : ToolTipIcon.Warning);
     }
 
     /// <summary>Iconiță de avertizare cât timp serverul nu merge. Balonul apare doar la schimbare, nu la fiecare sincronizare.</summary>
