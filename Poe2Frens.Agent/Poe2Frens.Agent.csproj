@@ -9,7 +9,7 @@
     <AssemblyName>Poe2Frens</AssemblyName>
     <RootNamespace>Poe2Frens.Agent</RootNamespace>
     <Version>0.3.0</Version>
-    <!-- Pachetul WebView2 aduce și varianta WPF, pe care nu o folosim. -->
+    <!-- The WebView2 package also brings the WPF variant, which we don't use. -->
     <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
   </PropertyGroup>
 

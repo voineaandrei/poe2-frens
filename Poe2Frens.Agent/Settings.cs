@@ -15,38 +15,38 @@ sealed class Settings
     public int DelayBetweenCharactersMs { get; set; } = 1500;
 
     /// <summary>
-    /// Comentariile scrise deasupra fiecărei setări în config.json, în ordinea din fișier.
-    /// JSON-ul standard nu are comentarii; agentul le acceptă la citire și le rescrie la fiecare salvare.
+    /// The comments written above each setting in config.json, in file order.
+    /// Standard JSON has no comments; the agent accepts them when reading and rewrites them on every save.
     /// </summary>
     static readonly (string Name, string[] Comment, Func<Settings, object> Value)[] Fields =
     [
         (nameof(ServerUrl), [
-            "Adresa serverului grupului, de ex. http://100.x.y.z:5080.",
-            "Gol = agentul îl caută singur printre aparatele din Tailscale (recomandat).",
+            "The group server address, e.g. http://100.x.y.z:5080.",
+            "Empty = the agent finds it by itself among your Tailscale devices (recommended).",
         ], s => s.ServerUrl),
         (nameof(ApiToken), [
-            "Opțional. Token primit de la admin, doar pentru PC-ul serverului sau fără Tailscale.",
-            "Gol = serverul te recunoaște după contul Tailscale.",
+            "Optional. A token from the admin, only for the server's PC or without Tailscale.",
+            "Empty = the server recognizes you by your Tailscale account.",
         ], s => s.ApiToken),
         (nameof(FriendName), [
-            "Numele cu care apari pe site. Îl completează agentul din răspunsul serverului; nu se schimbă de aici.",
+            "Your name on the site. The agent fills it in from the server's answer; changing it here does nothing.",
         ], s => s.FriendName),
         (nameof(StartWithWindows), [
-            "true = agentul pornește odată cu Windows. Mai simplu din bifa „Pornește cu Windows” din meniu;",
-            "schimbată aici, se aplică la următoarea pornire a agentului.",
+            "true = the agent starts with Windows. Easier from the 'Start with Windows' item in the menu;",
+            "changed here, it applies the next time the agent starts.",
         ], s => s.StartWithWindows),
         (nameof(GameRunningIntervalMinutes), [
-            "Din câte în câte minute se citesc personajele cât timp PoE2 rulează. 0 = doar la închiderea jocului.",
+            "How often, in minutes, characters are read while PoE2 is running. 0 = only when the game closes.",
         ], s => s.GameRunningIntervalMinutes),
         (nameof(IdleIntervalMinutes), [
-            "Din câte în câte minute se citesc personajele când jocul e închis. 0 = deloc.",
+            "How often, in minutes, characters are read while the game is closed. 0 = never.",
         ], s => s.IdleIntervalMinutes),
         (nameof(DelayBetweenCharactersMs), [
-            "Pauza, în milisecunde, între personaje, ca să nu încărcăm site-ul GGG. Nu coborî mult sub 1000.",
+            "Pause between characters, in milliseconds, so we don't load GGG's site. Don't go much below 1000.",
         ], s => s.DelayBetweenCharactersMs),
     ];
 
-    // Diacriticele și ghilimelele rămân lizibile în fișier (e doar local, nu ajunge într-o pagină web).
+    // Non-ASCII characters and quotes stay readable in the file (it's local only, never in a web page).
     static readonly JsonSerializerOptions WriteOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     static readonly JsonSerializerOptions ReadOptions = new()
@@ -63,13 +63,13 @@ sealed class Settings
             {
                 var text = File.ReadAllText(AppPaths.ConfigFile);
                 var settings = JsonSerializer.Deserialize<Settings>(text, ReadOptions) ?? new Settings();
-                // Fișierele scrise de versiunile vechi n-au comentarii: le adăugăm o dată.
+                // Files written by old versions have no comments: add them once.
                 if (!text.TrimStart().StartsWith("//", StringComparison.Ordinal)) settings.Save();
                 return settings;
             }
             catch (Exception ex)
             {
-                Log.Error("config.json invalid, folosesc valorile implicite", ex);
+                Log.Error("invalid config.json, using defaults", ex);
                 return new Settings();
             }
         }
@@ -84,7 +84,7 @@ sealed class Settings
     string ToCommentedJson()
     {
         var text = new StringBuilder();
-        text.AppendLine("// Setările agentului PoE2 Frens. După o modificare, agentul o citește la următoarea verificare (cel mult 15 secunde).");
+        text.AppendLine("// PoE2 Frens agent settings. After a change, the agent picks it up at its next check (within 15 seconds).");
         text.AppendLine("{");
         for (var i = 0; i < Fields.Length; i++)
         {

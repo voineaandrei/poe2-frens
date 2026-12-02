@@ -1,51 +1,53 @@
-# PoE2 Frens — agent (repo PUBLIC)
+# PoE2 Frens — agent (PUBLIC repo)
 
-Aplicație Windows de tray (C# .NET 10, WinForms + WebView2). Citește personajele de PoE2 ale userului și le trimite
-la serverul grupului, prin Tailscale. Serverul și site-ul sunt în repo-ul privat `poe2-frens-server`, clonat de obicei
-lângă acesta, în `../server`.
+A Windows tray app (C# .NET 10, WinForms + WebView2). It reads the user's PoE2 characters and sends them to the group
+server over Tailscale. The server and the site live in the private `poe2-frens-server` repo, usually cloned next to
+this one, in `../server`.
 
-## Reguli de securitate (repo public)
+## Security rules (public repo)
 
-- **Nu intră în repo:** IP-uri reale (inclusiv 100.x Tailscale), nume de tailnet sau de aparate, token-uri, cookie-uri,
-  email-uri, căi locale cu numele userului, conturi PoE. În docs și comentarii folosește exemple generice (`100.x.y.z`).
-- **Înainte de orice commit și push:** verifică diff-ul pentru datele de mai sus. Fă commit și push doar când userul cere.
-- **Fără imagini sau alte asset-uri GGG** (de ex. panoul de echipament) în acest repo; ele stau doar în repo-ul privat al serverului.
-- Sesiunea PoE (`Authorization: Bearer`, `__POESESSION`) rămâne doar pe PC-ul userului. Nu se trimite la server
-  și nu apare în log (vezi `Log.cs`, `Redact`).
+- **Never in the repo:** real IPs (including 100.x Tailscale ones), tailnet or device names, tokens, cookies,
+  emails, local paths containing the user's name, PoE accounts. In docs and comments use generic examples (`100.x.y.z`).
+- **Before every commit and push:** check the diff for the data above. Commit and push only when the user asks.
+- **No images or other GGG assets** (e.g. the equipment panel) in this repo; they live only in the private server repo.
+- The PoE session (`Authorization: Bearer`, `__POESESSION`) stays on the user's PC. It is never sent to the server
+  and never appears in the log (see `Log.cs`, `Redact`).
 
-## Cum citim datele
+## How we read the data
 
-- `https://pathofexile2.com/internal-api/my-account/characters?realm=poe2` și `.../character/<id>?realm=poe2` întorc
-  personajele și echipamentul, cu sesiunea userului. Nu întorc passive-uri sau skill-uri.
-- API-ul OAuth oficial nu acceptă aplicații noi momentan. Endpoint-urile interne nu sunt documentate, deci interogăm rar.
-- Regulile GGG pentru aplicații: nimic nu interacționează cu jocul sau cu fișierele lui; overlay-urile și citirea
-  ecranului, clipboard-ului sau logurilor se fac doar la o apăsare manuală de tastă.
+- `https://pathofexile2.com/internal-api/my-account/characters?realm=poe2` and `.../character/<id>?realm=poe2` return
+  the characters and their equipment, using the user's session. They don't return passives or skills.
+- The official OAuth API isn't accepting new applications right now. The internal endpoints are undocumented, so we
+  query them rarely.
+- GGG's rules for apps: nothing interacts with the game or its files; overlays and reading the screen, clipboard or
+  logs happen only on a manual key press.
 
-## Build și rulare
+## Build and run
 
 ```powershell
 cd Poe2Frens.Agent; dotnet build
-.\publish.ps1        # zip-ul pentru Releases
+.\publish.ps1        # the zip for Releases
 ```
 
-Datele agentului stau în `%LOCALAPPDATA%\Poe2Frens` (config.json, loguri, snapshot-uri).
+The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (config.json, logs, snapshots).
 
-## Stil
+## Style
 
-- Textele pentru utilizator (tray, mesaje) și comentariile sunt în română; README-ul la fel.
-- Cod simplu și direct; fără dependențe noi fără motiv.
+- Everything is in English: user-facing texts (tray, messages), comments, docs and commit messages.
+- Simple, direct code; no new dependencies without a reason.
 
-## Lucrul pe GitHub: totul trece prin review
+## Working on GitHub: everything goes through review
 
-Proprietarul proiectului e `voineaandrei`. Doar el aduce cod pe `main`, după ce îl verifică.
-Afli cine ești cu `gh api user --jq .login`.
+The project owner is `voineaandrei`. Only the owner brings code into `main`, after reviewing it.
+Find out who you are with `gh api user --jq .login`.
 
-Dacă nu ești `voineaandrei` (colaborator):
-- Nu face niciodată push pe `main`, nu face merge la pull request-uri și nu folosi force-push pe branch-uri care nu sunt ale tale.
-- Lucrează pe un branch nou, pornit din `main`-ul la zi: `<numele-tău>/<subiect>`, de ex. `mihai/top-items`.
-- Commit-uri mici, cu mesaje clare. Înainte de push, verifică diff-ul (regulile de securitate de mai sus).
-- Urcă branch-ul și deschide un pull request spre `main` (`gh pr create`). În descriere scrie ce face, de ce și cum ai testat.
-- Dacă `main` s-a mișcat între timp, adu-l în branch-ul tău (rebase sau merge), nu rescrie istoricul de pe `main`.
-- După review, `voineaandrei` face merge sau cere modificări; le faci pe același branch.
+If you are not `voineaandrei` (collaborator):
+- Never push to `main`, never merge pull requests, and never force-push to branches that aren't yours.
+- Work on a new branch started from an up-to-date `main`: `<your-name>/<topic>`, e.g. `mihai/top-items`.
+- Small commits with clear messages. Before pushing, check the diff (see the security rules above).
+- Push the branch and open a pull request into `main` (`gh pr create`). In the description, say what it does, why,
+  and how you tested it.
+- If `main` has moved in the meantime, bring it into your branch (rebase or merge); never rewrite `main`'s history.
+- After review, `voineaandrei` merges or asks for changes; make them on the same branch.
 
-Proprietarul poate lucra direct pe `main`.
+The owner may work directly on `main`.

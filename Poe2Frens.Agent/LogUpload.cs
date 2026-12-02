@@ -4,9 +4,9 @@ using System.Text;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// Trimite logul agentului (ultimele zile, fără token-uri) la serverul grupului, ca adminul să poată depana.
-/// Pornește din meniul din tray sau când serverul îl cere la sincronizare (comanda request-logs).
-/// Doar logul text: niciodată folderul debug, cookie-urile sau snapshot-urile.
+/// Sends the agent log (last few days, no tokens) to the group server, so the admin can debug.
+/// Started from the tray menu, or when the server asks for it during a sync (the request-logs command).
+/// Only the text log: never the debug folder, cookies or snapshots.
 /// </summary>
 static class LogUpload
 {
@@ -14,14 +14,14 @@ static class LogUpload
     const int MaxChars = 1_500_000;
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
 
-    /// <summary>Null dacă a mers; altfel, mesajul pentru utilizator.</summary>
+    /// <summary>Null on success; otherwise, the message for the user.</summary>
     public static async Task<string?> SendAsync(Settings settings, string reason)
     {
-        if (string.IsNullOrWhiteSpace(settings.ServerUrl)) return "Nu știu încă unde e serverul grupului.";
+        if (string.IsNullOrWhiteSpace(settings.ServerUrl)) return "I don't know where the group server is yet.";
 
-        Log.Info($"Trimit logurile la server ({reason}).");
+        Log.Info($"Sending logs to the server ({reason}).");
         var header = $"PoE2 Frens agent v{Application.ProductVersion}, Windows {Environment.OSVersion.Version}, " +
-                     $"trimis {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} ({reason}){Environment.NewLine}{Environment.NewLine}";
+                     $"sent {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} ({reason}){Environment.NewLine}{Environment.NewLine}";
         var text = header + Log.ReadRecent(Days, MaxChars);
 
         try
@@ -35,16 +35,16 @@ static class LogUpload
             using var response = await Http.SendAsync(request);
             if (response.IsSuccessStatusCode)
             {
-                Log.Info($"Logurile au ajuns la server ({text.Length / 1024} KB).");
+                Log.Info($"Logs reached the server ({text.Length / 1024} KB).");
                 return null;
             }
-            Log.Warn($"Serverul a refuzat logurile: HTTP {(int)response.StatusCode}.");
-            return $"Serverul a refuzat logurile ({(int)response.StatusCode}).";
+            Log.Warn($"Server refused the logs: HTTP {(int)response.StatusCode}.");
+            return $"The server refused the logs ({(int)response.StatusCode}).";
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            Log.Warn($"Nu am putut trimite logurile: {ex.Message}");
-            return "Serverul grupului nu răspunde. Verifică dacă Tailscale e pornit.";
+            Log.Warn($"Could not send the logs: {ex.Message}");
+            return "The group server isn't answering. Check that Tailscale is running.";
         }
     }
 }

@@ -1,15 +1,15 @@
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// Adresa serverului, pentru cazul rar în care căutarea automată prin Tailscale nu-l găsește.
-/// Gol = agentul îl caută singur.
+/// The server address, for the rare case when the automatic Tailscale search doesn't find it.
+/// Empty = the agent searches by itself.
 /// </summary>
 sealed class SetupForm : Form
 {
     readonly Settings _settings;
     readonly TextBox _server = new() { Width = 340, PlaceholderText = "automat (prin Tailscale)" };
     readonly Label _status = new() { AutoSize = true, MaximumSize = new Size(340, 0) };
-    readonly Button _save = new() { Text = "Salvează", AutoSize = true };
+    readonly Button _save = new() { Text = "Save", AutoSize = true };
 
     public SetupForm(Settings settings)
     {
@@ -25,10 +25,10 @@ sealed class SetupForm : Form
 
         _server.Text = settings.ServerUrl;
         _status.Text = string.IsNullOrWhiteSpace(settings.FriendName)
-            ? "Încă nu ești conectat la server."
-            : $"Conectat ca {settings.FriendName}.";
+            ? "Not connected to the server yet."
+            : $"Connected as {settings.FriendName}.";
 
-        var cancel = new Button { Text = "Renunță", AutoSize = true, DialogResult = DialogResult.Cancel };
+        var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
         var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 12, 0, 0) };
         buttons.Controls.AddRange([_save, cancel]);
 
@@ -37,11 +37,11 @@ sealed class SetupForm : Form
         {
             AutoSize = true,
             MaximumSize = new Size(340, 0),
-            Text = "De obicei nu trebuie completat nimic: agentul găsește singur serverul prin Tailscale. " +
-                   "Lasă gol pentru căutare automată.",
+            Text = "Usually there's nothing to fill in: the agent finds the server through Tailscale by itself. " +
+                   "Leave empty for automatic search.",
             Margin = new Padding(0, 0, 0, 12),
         });
-        layout.Controls.Add(new Label { Text = "Adresa serverului", AutoSize = true });
+        layout.Controls.Add(new Label { Text = "Server address", AutoSize = true });
         layout.Controls.Add(_server);
         layout.Controls.Add(_status);
         layout.Controls.Add(buttons);

@@ -3,13 +3,13 @@ using Microsoft.Web.WebView2.Core;
 
 namespace Poe2Frens.Agent;
 
-/// <summary>Un răspuns /internal-api/ văzut în timp ce pagina se încarcă (folosit la descoperirea personajelor).</summary>
+/// <summary>An /internal-api/ response seen while the page loads (used for character discovery).</summary>
 sealed record CapturedResponse(string Uri, int Status, string? ContentType, Dictionary<string, string> RequestHeaders, string Body);
 
 /// <summary>
-/// Ține un WebView2 (motorul Edge) logat pe pathofexile2.com.
-/// Cererile către /internal-api/ se fac din interiorul paginii, deci folosesc automat
-/// cookie-urile și header-ele browserului. Cookie-urile nu ies niciodată din profilul local.
+/// Keeps a WebView2 (the Edge engine) logged in on pathofexile2.com.
+/// Requests to /internal-api/ are made from inside the page, so they automatically use
+/// the browser's cookies and headers. Cookies never leave the local profile.
 /// </summary>
 sealed class PoeSession : IDisposable
 {
@@ -23,7 +23,7 @@ sealed class PoeSession : IDisposable
     bool _capturing;
     string? _authorization;
 
-    /// <summary>Se declanșează când, în fereastra de login, utilizatorul ajunge în zona my-account.</summary>
+    /// <summary>Fires when the user reaches the my-account area in the login window.</summary>
     public event Action? LoginCompleted;
 
     public bool IsWindowVisible => _window.Visible;
@@ -41,10 +41,10 @@ sealed class PoeSession : IDisposable
         _window.Resize += (_, _) => { if (_controller is not null) _controller.Bounds = _window.ClientRectangle; };
         _window.FormClosing += (_, e) =>
         {
-            // Închiderea ferestrei doar o ascunde; WebView-ul e eliberat separat.
+            // Closing the window only hides it; the WebView is disposed separately.
             if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; _window.Hide(); }
         };
-        _ = _window.Handle; // creează HWND-ul fără să arate fereastra
+        _ = _window.Handle; // creates the HWND without showing the window
     }
 
     async Task<CoreWebView2> EnsureAsync()
@@ -58,7 +58,7 @@ sealed class PoeSession : IDisposable
 
         var webView = _controller.CoreWebView2;
         webView.Settings.IsStatusBarEnabled = false;
-        // Popup-urile de login (Steam etc.) se deschid în aceeași fereastră.
+        // Login popups (Steam etc.) open in the same window.
         webView.NewWindowRequested += (_, e) => { e.Handled = true; webView.Navigate(e.Uri); };
         webView.WebResourceResponseReceived += OnResponseReceived;
         return webView;
@@ -74,8 +74,8 @@ sealed class PoeSession : IDisposable
         && _controller.CoreWebView2.DocumentTitle.Contains("Just a moment", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Pagina my-account se încarcă și fără login (e o aplicație JS), deci verificăm sesiunea
-    /// direct pe API: fără login răspunde 401.
+    /// The my-account page loads even without a login (it's a JS app), so we check the session
+    /// directly against the API: without a login it answers 401.
     /// </summary>
     async Task<bool> ProbeLoggedInAsync()
     {
@@ -86,7 +86,7 @@ sealed class PoeSession : IDisposable
 
     const string LoginProbePath = "/internal-api/my-account/characters?realm=poe2";
 
-    /// <summary>Arată fereastra de login și verifică periodic dacă utilizatorul s-a logat.</summary>
+    /// <summary>Shows the login window and checks periodically whether the user has logged in.</summary>
     public async Task ShowLoginWindowAsync()
     {
         var webView = await EnsureAsync();
@@ -117,7 +117,7 @@ sealed class PoeSession : IDisposable
                     LoginCompleted?.Invoke();
                 }
             }
-            catch { /* pagina încă se încarcă */ }
+            catch { /* page still loading */ }
             finally { _probing = false; }
         };
         return timer;
@@ -126,38 +126,38 @@ sealed class PoeSession : IDisposable
     public void HideWindow() => _window.Hide();
 
     /// <summary>
-    /// Deschide pagina cu personaje și captează toate răspunsurile /internal-api/ pe care le face pagina.
-    /// Returnează null dacă utilizatorul nu e logat.
+    /// Opens the characters page and captures every /internal-api/ response the page makes.
+    /// Returns null if the user isn't logged in.
     /// </summary>
     public async Task<(List<CapturedResponse> Responses, string Html)?> OpenCharactersPageAsync()
     {
         var webView = await EnsureAsync();
         lock (_captured) _captured.Clear();
-        _authorization = null; // așteptăm un token proaspăt de la pagină
+        _authorization = null; // wait for a fresh token from the page
         _capturing = true;
         try
         {
             await NavigateAsync(webView, CharactersPage);
 
-            // Pagina face singură un flux OAuth intern (/oauth/authorize → /login → /my-account).
-            // Așteptăm să se întoarcă pe my-account și să facă primele cereri autentificate.
+            // The page runs an internal OAuth flow by itself (/oauth/authorize → /login → /my-account).
+            // Wait for it to return to my-account and make its first authenticated requests.
             var deadline = DateTime.UtcNow.AddSeconds(25);
             while (DateTime.UtcNow < deadline)
             {
                 if (!IsCloudflareChallenge && IsOnMyAccount && _authorization is not null) break;
                 await Task.Delay(500);
             }
-            await Task.Delay(1500); // lăsăm cererile XHR rămase să se termine
+            await Task.Delay(1500); // let the remaining XHR requests finish
             await LogStorageKeysAsync();
 
             if (IsCloudflareChallenge || !IsOnPoe2Site)
             {
-                Log.Warn($"Pagina nu s-a deschis normal (titlu: '{webView.DocumentTitle}', URL: {webView.Source}).");
+                Log.Warn($"The page didn't open normally (title: '{webView.DocumentTitle}', URL: {webView.Source}).");
                 return null;
             }
             if (!await ProbeLoggedInAsync())
             {
-                Log.Warn("Nu ești logat pe pathofexile2.com (API-ul răspunde 401).");
+                Log.Warn("Not logged in on pathofexile2.com (the API answers 401).");
                 return null;
             }
             var html = await EvaluateAsync("document.documentElement.outerHTML");
@@ -173,7 +173,7 @@ sealed class PoeSession : IDisposable
         IsOnPoe2Site
         && new Uri(_controller!.CoreWebView2.Source).AbsolutePath.StartsWith("/my-account", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Doar pentru diagnostic: ce chei (nu valori) ține site-ul în storage.</summary>
+    /// <summary>Diagnostics only: which keys (not values) the site keeps in storage.</summary>
     async Task LogStorageKeysAsync()
     {
         try
@@ -184,13 +184,13 @@ sealed class PoeSession : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn($"Nu am putut citi cheile din storage: {ex.Message}");
+            Log.Warn($"Could not read the storage keys: {ex.Message}");
         }
     }
 
     /// <summary>
-    /// Face un GET din contextul paginii (aceeași origine, cookie-uri incluse), cu același
-    /// header Authorization pe care îl folosește și site-ul.
+    /// Makes a GET from the page context (same origin, cookies included), with the same
+    /// Authorization header the site itself uses.
     /// </summary>
     public async Task<(int Status, string? ContentType, string Body)> FetchAsync(string path)
     {
@@ -208,7 +208,7 @@ sealed class PoeSession : IDisposable
                 root.GetProperty("body").GetString() ?? "");
     }
 
-    /// <summary>Evaluează JS prin DevTools Protocol, așteaptă Promise-ul și întoarce rezultatul ca string.</summary>
+    /// <summary>Evaluates JS through the DevTools Protocol, awaits the Promise and returns the result as a string.</summary>
     async Task<string> EvaluateAsync(string expression)
     {
         var webView = await EnsureAsync();
@@ -216,7 +216,7 @@ sealed class PoeSession : IDisposable
         var raw = await webView.CallDevToolsProtocolMethodAsync("Runtime.evaluate", args);
         using var doc = JsonDocument.Parse(raw);
         if (doc.RootElement.TryGetProperty("exceptionDetails", out var error))
-            throw new InvalidOperationException("Eroare JS în pagină: " + error);
+            throw new InvalidOperationException("JS error in page: " + error);
         return doc.RootElement.GetProperty("result").GetProperty("value").GetString() ?? "";
     }
 
@@ -235,16 +235,16 @@ sealed class PoeSession : IDisposable
                 var remaining = deadline - DateTime.UtcNow;
                 if (remaining <= TimeSpan.Zero || await Task.WhenAny(completed.Task, Task.Delay(remaining)) != completed.Task)
                 {
-                    // O verificare Cloudflare interactivă nu se rezolvă singură; apelantul o tratează ca „trebuie login”.
+                    // An interactive Cloudflare check doesn't resolve by itself; the caller treats it as "login needed".
                     if (webView.DocumentTitle.Contains("Just a moment", StringComparison.OrdinalIgnoreCase))
                         return webView.Source;
-                    throw new TimeoutException($"Pagina {url} nu s-a încărcat la timp.");
+                    throw new TimeoutException($"Page {url} didn't load in time.");
                 }
 
-                // Pagina de verificare Cloudflare se redirecționează singură; așteptăm următoarea navigare.
+                // The Cloudflare check page redirects by itself; wait for the next navigation.
                 if (!webView.DocumentTitle.Contains("Just a moment", StringComparison.OrdinalIgnoreCase))
                     return webView.Source;
-                Log.Info("Verificare Cloudflare, aștept...");
+                Log.Info("Cloudflare check, waiting...");
                 completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             }
         }
@@ -265,8 +265,8 @@ sealed class PoeSession : IDisposable
                 if (header.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)) continue;
                 if (header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase))
                 {
-                    // Ținem token-ul doar în memorie; în fișierele de debug apare mascat.
-                    if (_authorization != header.Value) Log.Info($"Token de acces capturat de la {e.Request.Uri}.");
+                    // The token is kept only in memory; in the debug files it is masked.
+                    if (_authorization != header.Value) Log.Info($"Access token captured from {e.Request.Uri}.");
                     _authorization = header.Value;
                     headers[header.Key] = header.Value.Split(' ')[0] + " ***";
                     continue;
@@ -285,11 +285,11 @@ sealed class PoeSession : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn($"Nu am putut citi răspunsul {e.Request.Uri}: {ex.Message}");
+            Log.Warn($"Could not read the response {e.Request.Uri}: {ex.Message}");
         }
     }
 
-    /// <summary>Închide procesele browserului (economisește RAM cât timp agentul doar așteaptă).</summary>
+    /// <summary>Closes the browser processes (saves RAM while the agent is just waiting).</summary>
     public void Release()
     {
         if (_window.Visible || _controller is null) return;

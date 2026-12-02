@@ -5,16 +5,16 @@ using System.Text.Json.Nodes;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// Găsește serverul grupului și află cu ce nume apare prietenul pe site.
-/// Prietenii nu configurează nimic: agentul întreabă Tailscale-ul local ce aparate vede și caută
-/// pe ele un server PoE2 Frens. Serverul îl recunoaște după contul Tailscale.
+/// Finds the group server and learns which name the friend has on the site.
+/// Friends configure nothing: the agent asks the local Tailscale which devices it sees and looks
+/// for a PoE2 Frens server on them. The server recognizes the friend by the Tailscale account.
 /// </summary>
 static class ServerLink
 {
     public const int DefaultPort = 5080;
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(4) };
 
-    /// <summary>Null dacă serverul e găsit și ne recunoaște; altfel, mesajul pentru utilizator.</summary>
+    /// <summary>Null if the server is found and recognizes us; otherwise, the message for the user.</summary>
     public static async Task<string?> EnsureAsync(Settings settings)
     {
         if (string.IsNullOrWhiteSpace(settings.ServerUrl) || await ProbeAsync(settings.ServerUrl) is { } failure && LogProbe(settings.ServerUrl, failure))
@@ -22,24 +22,24 @@ static class ServerLink
             var found = await DiscoverAsync();
             if (found is null)
                 return string.IsNullOrWhiteSpace(settings.ServerUrl)
-                    ? "Nu găsesc serverul grupului. Verifică dacă Tailscale e pornit și ai acceptat invitația."
-                    : "Serverul grupului nu răspunde. Verifică dacă Tailscale e pornit.";
+                    ? "Can't find the group server. Check that Tailscale is running and that you accepted the invite."
+                    : "The group server isn't answering. Check that Tailscale is running.";
 
-            Log.Info($"Server găsit prin Tailscale: {found}");
+            Log.Info($"Server found through Tailscale: {found}");
             settings.ServerUrl = found;
             settings.Save();
         }
 
         var (name, status) = await WhoAmIAsync(settings);
-        if (name is null) Log.Warn($"Serverul nu ne-a spus cine suntem (whoami: {(status == 0 ? "fără răspuns" : $"HTTP {status}")}).");
+        if (name is null) Log.Warn($"The server didn't tell us who we are (whoami: {(status == 0 ? "no response" : $"HTTP {status}")}).");
         if (name is null)
             return status == 401
-                ? "Serverul nu te recunoaște. Conectează-te prin Tailscale (sau cere un token adminului)."
-                : "Serverul grupului nu răspunde. Verifică dacă Tailscale e pornit.";
+                ? "The server doesn't recognize you. Connect through Tailscale (or ask the admin for a token)."
+                : "The group server isn't answering. Check that Tailscale is running.";
 
         if (name != settings.FriendName)
         {
-            Log.Info($"Serverul ne recunoaște ca „{name}”.");
+            Log.Info($"The server knows us as \"{name}\".");
             settings.FriendName = name;
             settings.Save();
         }
@@ -48,22 +48,22 @@ static class ServerLink
 
     public static async Task<bool> IsServerAsync(string baseUrl) => await ProbeAsync(baseUrl) is null;
 
-    /// <summary>Null dacă la adresa dată e un server PoE2 Frens; altfel, de ce nu.</summary>
+    /// <summary>Null if the given address hosts a PoE2 Frens server; otherwise, why not.</summary>
     static async Task<string?> ProbeAsync(string baseUrl)
     {
         try
         {
             var body = JsonNode.Parse(await Http.GetStringAsync(baseUrl.TrimEnd('/') + "/api/health"));
-            return body?["app"]?.GetValue<string>() == "poe2frens" ? null : "răspunde, dar nu e un server PoE2 Frens";
+            return body?["app"]?.GetValue<string>() == "poe2frens" ? null : "answers, but isn't a PoE2 Frens server";
         }
-        catch (TaskCanceledException) { return "nu răspunde (timeout)"; }
+        catch (TaskCanceledException) { return "isn't answering (timeout)"; }
         catch (HttpRequestException ex) { return ex.StatusCode is { } code ? $"HTTP {(int)code}" : ex.Message; }
-        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return "răspuns invalid"; }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return "invalid response"; }
     }
 
     static bool LogProbe(string url, string failure)
     {
-        Log.Warn($"Serverul {url} {failure}. Îl caut prin Tailscale.");
+        Log.Warn($"Server {url} {failure}. Searching through Tailscale.");
         return true;
     }
 
@@ -84,11 +84,11 @@ static class ServerLink
         }
     }
 
-    /// <summary>Încearcă, în paralel, toate aparatele online din Tailscale pe portul serverului.</summary>
+    /// <summary>Tries, in parallel, every online Tailscale device on the server port.</summary>
     static async Task<string?> DiscoverAsync()
     {
         var peers = await OnlinePeersAsync();
-        Log.Info($"Caut serverul pe {peers.Count} aparate Tailscale online.");
+        Log.Info($"Looking for the server on {peers.Count} online Tailscale devices.");
         if (peers.Count == 0) return null;
 
         var candidates = peers.Select(ip => $"http://{ip}:{DefaultPort}").ToList();
@@ -99,7 +99,7 @@ static class ServerLink
             tasks.Remove(done);
             if (await done is { } url) return url;
         }
-        Log.Warn("Niciun aparat din Tailscale nu răspunde ca server PoE2 Frens pe portul " + DefaultPort + ".");
+        Log.Warn("No Tailscale device answers as a PoE2 Frens server on port " + DefaultPort + ".");
         return null;
     }
 
@@ -120,7 +120,7 @@ static class ServerLink
         }
         catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException)
         {
-            Log.Warn($"Nu înțeleg răspunsul tailscale status: {ex.Message}");
+            Log.Warn($"Can't parse the tailscale status output: {ex.Message}");
         }
         return result;
     }
@@ -128,7 +128,7 @@ static class ServerLink
     static async Task<string?> RunTailscaleAsync(params string[] args)
     {
         var cli = FindTailscaleCli();
-        if (cli is null) { Log.Warn("Tailscale nu pare instalat."); return null; }
+        if (cli is null) { Log.Warn("Tailscale doesn't seem to be installed."); return null; }
         try
         {
             var psi = new ProcessStartInfo(cli) { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
@@ -141,12 +141,12 @@ static class ServerLink
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or OperationCanceledException or InvalidOperationException)
         {
-            Log.Warn($"Nu pot rula tailscale: {ex.Message}");
+            Log.Warn($"Can't run tailscale: {ex.Message}");
             return null;
         }
     }
 
-    /// <summary>Locul în care e instalat serviciul Tailscale (oricare ar fi folderul), apoi locația standard.</summary>
+    /// <summary>Where the Tailscale service is installed (whatever the folder), then the standard location.</summary>
     static string? FindTailscaleCli()
     {
         var image = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Tailscale", "ImagePath", null) as string;

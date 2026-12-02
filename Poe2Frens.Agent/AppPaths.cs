@@ -1,12 +1,12 @@
 namespace Poe2Frens.Agent;
 
-/// <summary>Toate fișierele agentului stau în %LOCALAPPDATA%\Poe2Frens.</summary>
+/// <summary>All agent files live in %LOCALAPPDATA%\Poe2Frens.</summary>
 static class AppPaths
 {
     public static readonly string Root = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Poe2Frens");
 
-    /// <summary>Profilul WebView2 (cookie-urile sesiunii PoE2 rămân doar aici, pe PC-ul utilizatorului).</summary>
+    /// <summary>The WebView2 profile (the PoE2 session cookies stay only here, on the user's PC).</summary>
     public static string WebViewData => Path.Combine(Root, "WebView2");
     public static string Snapshots => Path.Combine(Root, "snapshots");
     public static string Debug => Path.Combine(Root, "debug");

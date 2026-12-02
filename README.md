@@ -1,30 +1,30 @@
 # PoE2 Frens — agent
 
-Aplicație Windows care stă în tray și ține la zi personajele tale de Path of Exile 2 pe site-ul grupului de prieteni.
+A Windows tray app that keeps your Path of Exile 2 characters up to date on your friend group's site.
 
-- Se loghează pe pathofexile2.com într-o fereastră proprie (WebView2). Sesiunea și cookie-urile rămân doar pe PC-ul tău.
-- Citește personajele și echipamentul cât timp joci (la fiecare 10 minute) și o dată după ce închizi jocul.
-- Trimite doar ce s-a schimbat la serverul grupului, prin rețeaua privată Tailscale.
+- It logs in to pathofexile2.com in its own window (WebView2). The session and cookies stay only on your PC.
+- It reads your characters and their equipment while you play (every 10 minutes) and once after you close the game.
+- It sends only what changed to the group server, over the private Tailscale network.
 
-## Instalare
+## Install
 
-1. Instalează [Tailscale](https://tailscale.com/download) și acceptă invitația de share primită de la cel care ține serverul.
-2. Descarcă `Poe2Frens-<versiune>-win-x64.zip` din [Releases](../../releases), dezarhivează și pornește `Poe2Frens.exe`.
-   Nu trebuie instalat .NET. Dacă Windows SmartScreen avertizează: „More info” → „Run anyway”.
-3. Loghează-te pe Path of Exile 2 în fereastra care se deschide.
+1. Install [Tailscale](https://tailscale.com/download) and accept the share invite from whoever runs the server.
+2. Download `Poe2Frens-<version>-win-x64.zip` from [Releases](../../releases), unzip it and run `Poe2Frens.exe`.
+   No .NET install needed. If Windows SmartScreen warns you: "More info" → "Run anyway".
+3. Log in to Path of Exile 2 in the window that opens.
 
-Atât. Agentul găsește singur serverul prin Tailscale, iar serverul te recunoaște după contul tău Tailscale.
-Pornește odată cu Windows (se poate opri din meniul din tray).
+That's it. The agent finds the server through Tailscale by itself, and the server recognizes you by your Tailscale account.
+It starts with Windows (you can turn that off from the tray menu).
 
-Datele agentului stau în `%LOCALAPPDATA%\Poe2Frens` (setări, loguri, snapshot-uri locale).
+The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (settings, logs, local snapshots).
 
-## Loguri
+## Logs
 
-Logul e în `%LOCALAPPDATA%\Poe2Frens\logs`, câte un fișier pe zi, păstrat 14 zile. Token-urile nu apar în el.
+The log is in `%LOCALAPPDATA%\Poe2Frens\logs`, one file per day, kept for 14 days. Tokens never appear in it.
 
-Dacă ceva nu merge, din meniul din tray: **Trimite logurile la server**. Se trimit doar ultimele 3 zile de log,
-fără token-uri, fără numele contului Windows și fără cookie-uri sau alte fișiere. Adminul serverului poate cere
-și el logurile; atunci agentul le trimite singur la următoarea sincronizare.
+If something isn't working, use **Send logs to the server** from the tray menu. Only the last 3 days of log are sent,
+without tokens, without your Windows account name, and without cookies or any other files. The server admin can also
+request the logs; the agent then sends them by itself at the next sync.
 
 ## Build
 
@@ -32,4 +32,4 @@ fără token-uri, fără numele contului Windows și fără cookie-uri sau alte 
 .\publish.ps1
 ```
 
-Rezultatul e `publish\Poe2Frens-<versiune>-win-x64.zip`. Versiunea se schimbă în `Poe2Frens.Agent/Poe2Frens.Agent.csproj`.
+The output is `publish\Poe2Frens-<version>-win-x64.zip`. The version is set in `Poe2Frens.Agent/Poe2Frens.Agent.csproj`.

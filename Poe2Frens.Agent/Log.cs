@@ -4,8 +4,8 @@ using System.Text.RegularExpressions;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// Log local, câte un fișier pe zi: logs/agent-2026-12-01.log, păstrat <see cref="KeepDays"/> zile.
-/// Token-urile (PoE și server) nu ajung niciodată în log.
+/// Local log, one file per day: logs/agent-2026-12-01.log, kept for <see cref="KeepDays"/> days.
+/// Tokens (PoE and server) never reach the log.
 /// </summary>
 static partial class Log
 {
@@ -35,7 +35,7 @@ static partial class Log
                 }
                 File.AppendAllText(Path.Combine(AppPaths.Logs, $"agent-{day}.log"), line + Environment.NewLine);
             }
-            catch { /* logul nu trebuie să oprească agentul */ }
+            catch { /* logging must never stop the agent */ }
         }
     }
 
@@ -46,8 +46,8 @@ static partial class Log
     }
 
     /// <summary>
-    /// Ultimele zile de log, pentru trimis la server: cel mult <paramref name="maxChars"/> caractere (cele mai noi),
-    /// fără token-uri și fără numele contului Windows din căi.
+    /// The last days of log, for sending to the server: at most <paramref name="maxChars"/> characters (the newest),
+    /// without tokens and without the Windows account name in paths.
     /// </summary>
     public static string ReadRecent(int days, int maxChars)
     {
@@ -68,12 +68,12 @@ static partial class Log
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (profile.Length > 3) result = result.Replace(profile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
         result = result.Replace(Environment.MachineName, "%COMPUTERNAME%", StringComparison.OrdinalIgnoreCase);
-        return result.Length <= maxChars ? result : "[…început tăiat…]" + Environment.NewLine + result[^maxChars..];
+        return result.Length <= maxChars ? result : "[…start cut…]" + Environment.NewLine + result[^maxChars..];
     }
 
     static string Redact(string text) => TokenPattern().Replace(text, m => m.Groups[1].Value + "***");
 
-    // "Bearer <orice>", token-urile serverului (p2f_...) și valori de tip access_token=...
+    // "Bearer <anything>", server tokens (p2f_...) and values like access_token=...
     [GeneratedRegex(@"(Bearer\s+|p2f_|access_token[=:""\s]+|refresh_token[=:""\s]+)[A-Za-z0-9\-_\.~+/=]{6,}", RegexOptions.IgnoreCase)]
     private static partial Regex TokenPattern();
 }

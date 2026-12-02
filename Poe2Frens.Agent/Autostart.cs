@@ -2,13 +2,13 @@ using Microsoft.Win32;
 
 namespace Poe2Frens.Agent;
 
-/// <summary>Pornirea agentului odată cu Windows (doar pentru utilizatorul curent, fără drepturi de admin).</summary>
+/// <summary>Starting the agent with Windows (current user only, no admin rights).</summary>
 static class Autostart
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string ValueName = "Poe2Frens";
 
-    /// <summary>Aduce registrul la starea dorită; actualizează și calea, dacă exe-ul a fost mutat.</summary>
+    /// <summary>Brings the registry to the desired state; also updates the path if the exe was moved.</summary>
     public static void Apply(bool enabled)
     {
         try
@@ -26,7 +26,7 @@ static class Autostart
         }
         catch (Exception ex)
         {
-            Log.Warn($"Nu am putut seta pornirea cu Windows: {ex.Message}");
+            Log.Warn($"Could not set start with Windows: {ex.Message}");
         }
     }
 }

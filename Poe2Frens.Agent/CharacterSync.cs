@@ -13,7 +13,7 @@ enum SyncStatus { Ok, NeedsLogin, NoCharactersFound, Failed }
 
 sealed record SyncResult(SyncStatus Status, int Characters = 0, int Changed = 0, int Sent = 0, string? Error = null)
 {
-    /// <summary>Null dacă serverul a răspuns normal (sau nu e configurat); altfel, ce nu merge, pentru utilizator.</summary>
+    /// <summary>Null if the server answered normally (or isn't configured); otherwise, what's wrong, for the user.</summary>
     public string? ServerProblem { get; init; }
 }
 
@@ -24,13 +24,13 @@ sealed class CharacterState
     public string? LastSentHash { get; set; }
 }
 
-/// <summary>Descoperă personajele contului, ia echipamentul fiecăruia și trimite ce s-a schimbat.</summary>
+/// <summary>Discovers the account's characters, fetches each one's equipment and sends what changed.</summary>
 sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
 {
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
     static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
-    // Candidați pentru endpoint-ul cu lista de personaje, încercați dacă pagina nu-l cere singură.
+    // Candidates for the character list endpoint, tried if the page doesn't request it by itself.
     static readonly string[] ListEndpointCandidates =
     [
         "/internal-api/my-account/characters?realm=poe2",
@@ -41,19 +41,19 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
 
     public async Task<SyncResult> RunAsync()
     {
-        // Întâi ne asigurăm că știm unde e serverul (îl caută prin Tailscale dacă e nevoie).
+        // First make sure we know where the server is (searches Tailscale if needed).
         var config = settings();
         var problem = await ServerLink.EnsureAsync(config);
         var result = await RunCoreAsync(serverReady: problem is null);
         if (problem is not null) return result with { ServerProblem = problem };
 
         var (serverProblem, sendLogs) = await ReportSyncAsync(config, result);
-        if (sendLogs) await LogUpload.SendAsync(config, "cerut de admin");
+        if (sendLogs) await LogUpload.SendAsync(config, "requested by the admin");
         return result with { ServerProblem = serverProblem };
     }
 
-    /// <summary>Anunță serverul că agentul e activ, ca site-ul să arate ultima sincronizare și când nu s-a schimbat nimic.</summary>
-    /// <summary>Întoarce problema cu serverul (sau null) și dacă adminul a cerut logurile.</summary>
+    /// <summary>Tells the server the agent is alive, so the site shows the last sync even when nothing changed.</summary>
+    /// <summary>Returns the server problem (or null) and whether the admin requested the logs.</summary>
     static async Task<(string? Problem, bool SendLogs)> ReportSyncAsync(Settings config, SyncResult result)
     {
         var status = result.Status switch
@@ -70,7 +70,7 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
             {
                 Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"),
             };
-            // Fără token, serverul ne recunoaște după contul Tailscale.
+            // Without a token, the server recognizes us by the Tailscale account.
             if (!string.IsNullOrWhiteSpace(config.ApiToken))
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiToken);
             using var response = await Http.SendAsync(request);
@@ -79,15 +79,15 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
                 var answer = JsonNode.Parse(await response.Content.ReadAsStringAsync());
                 return (null, answer?["sendLogs"]?.GetValue<bool>() == true);
             }
-            Log.Warn($"Serverul a răspuns {(int)response.StatusCode} la anunțul de sincronizare.");
+            Log.Warn($"Server answered {(int)response.StatusCode} to the sync notice.");
             return (response.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                ? "Serverul nu acceptă token-ul din config.json. Cere un token nou."
-                : $"Serverul a răspuns cu eroare ({(int)response.StatusCode}).", false);
+                ? "The server rejects the token in config.json. Ask for a new token."
+                : $"The server answered with an error ({(int)response.StatusCode}).", false);
         }
         catch (Exception ex)
         {
-            Log.Warn($"Nu am putut anunța serverul: {ex.Message}");
-            return ("Serverul grupului nu răspunde. Verifică dacă Tailscale e pornit.", false);
+            Log.Warn($"Could not notify the server: {ex.Message}");
+            return ("The group server isn't answering. Check that Tailscale is running.", false);
         }
     }
 
@@ -103,7 +103,7 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
 
             var state = LoadState();
             int changed = 0, sent = 0, fetchErrors = 0;
-            var serverReachable = serverReady;   // după prima trimitere eșuată nu mai încercăm în runda asta
+            var serverReachable = serverReady;   // after the first failed send we stop trying this round
             var config = settings();
 
             foreach (var character in refs)
@@ -112,12 +112,12 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
                 if (status != 200)
                 {
                     fetchErrors++;
-                    Log.Warn($"{character.Name} ({character.Id}): pathofexile2.com a răspuns HTTP {status}" + status switch
+                    Log.Warn($"{character.Name} ({character.Id}): pathofexile2.com answered HTTP {status}" + status switch
                     {
-                        0 => " (fără răspuns: rețea sau pagina nu s-a încărcat)",
+                        0 => " (no response: network, or the page didn't load)",
                         401 or 403 => " (sesiunea PoE a expirat?)",
-                        429 => " (prea multe cereri: GGG ne limitează)",
-                        >= 500 => " (eroare pe serverele GGG)",
+                        429 => " (too many requests: GGG is rate limiting us)",
+                        >= 500 => " (error on GGG's servers)",
                         _ => "",
                     });
                     if (status == 429) break;
@@ -125,7 +125,7 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
                 }
 
                 var data = JsonNode.Parse(body)?["data"];
-                if (data is null) { Log.Warn($"{character.Name}: răspuns fără 'data'"); continue; }
+                if (data is null) { Log.Warn($"{character.Name}: response without 'data'"); continue; }
 
                 var name = data["name"]?.GetValue<string>() ?? character.Name;
                 var hash = ComputeHash(data);
@@ -154,13 +154,13 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
             }
 
             SaveState(state);
-            if (fetchErrors > 0) Log.Warn($"{fetchErrors} din {refs.Count} personaje nu s-au putut citi de pe pathofexile2.com.");
-            if (serverReady && !serverReachable) Log.Warn("Trimiterea la server s-a oprit după prima eroare; reîncerc la următoarea sincronizare.");
-            return new SyncResult(SyncStatus.Ok, refs.Count, changed, sent, fetchErrors > 0 ? $"{fetchErrors} personaje necitite" : null);
+            if (fetchErrors > 0) Log.Warn($"{fetchErrors} of {refs.Count} characters could not be read from pathofexile2.com.");
+            if (serverReady && !serverReachable) Log.Warn("Sending to the server stopped after the first error; retrying at the next sync.");
+            return new SyncResult(SyncStatus.Ok, refs.Count, changed, sent, fetchErrors > 0 ? $"{fetchErrors} characters unread" : null);
         }
         catch (Exception ex)
         {
-            Log.Error("Sincronizarea a eșuat", ex);
+            Log.Error("Sync failed", ex);
             return new SyncResult(SyncStatus.Failed, Error: ex.Message);
         }
     }
@@ -169,27 +169,27 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
     {
         WriteDiscoveryDebug(responses, html);
 
-        // 1) Un răspuns JSON pe care pagina l-a cerut singură.
+        // 1) A JSON response the page requested by itself.
         foreach (var response in responses)
         {
             var found = ExtractCharacterRefs(response.Body);
             if (found.Count > 0)
             {
-                Log.Info($"Lista de personaje vine din {response.Uri} ({found.Count} personaje).");
+                Log.Info($"Character list comes from {response.Uri} ({found.Count} characters).");
                 return found;
             }
         }
 
-        // 2) Endpoint-uri candidate.
+        // 2) Candidate endpoints.
         foreach (var path in ListEndpointCandidates)
         {
             var (status, _, body) = await session.FetchAsync(path);
             var found = status == 200 ? ExtractCharacterRefs(body) : [];
-            Log.Info($"Încercare {path}: HTTP {status}, {found.Count} personaje.");
+            Log.Info($"Trying {path}: HTTP {status}, {found.Count} characters.");
             if (found.Count > 0) return found;
         }
 
-        // 3) ID-uri din HTML, verificate unul câte unul prin endpoint-ul de detalii.
+        // 3) IDs from the HTML, checked one by one through the details endpoint.
         var verified = new List<CharacterRef>();
         foreach (var id in CharacterIdInHtml().Matches(html).Select(m => m.Groups[1].Value).Distinct().Take(30))
         {
@@ -197,14 +197,14 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
             var name = status == 200 ? JsonNode.Parse(body)?["data"]?["name"]?.GetValue<string>() : null;
             if (name is not null) verified.Add(new CharacterRef(id, name));
         }
-        Log.Info($"Din HTML: {verified.Count} personaje verificate.");
+        Log.Info($"From HTML: {verified.Count} characters verified.");
         return verified;
     }
 
     [GeneratedRegex(@"character[s]?[/=""':\s]+([0-9a-f]{8})\b", RegexOptions.IgnoreCase)]
     private static partial Regex CharacterIdInHtml();
 
-    /// <summary>Caută oriunde în JSON obiecte care arată a personaj: id + name + level.</summary>
+    /// <summary>Searches the JSON anywhere for objects that look like a character: id + name + level.</summary>
     static List<CharacterRef> ExtractCharacterRefs(string json)
     {
         var result = new List<CharacterRef>();
@@ -235,7 +235,7 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
         return result;
     }
 
-    /// <summary>Hash doar pe ce contează (nu pe lastLoginTime), ca să trimitem doar schimbările reale.</summary>
+    /// <summary>Hash only what matters (not lastLoginTime), so we only send real changes.</summary>
     static string ComputeHash(JsonNode data)
     {
         var relevant = new JsonObject
@@ -272,27 +272,27 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
             {
                 Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"),
             };
-            // Fără token, serverul ne recunoaște după contul Tailscale.
+            // Without a token, the server recognizes us by the Tailscale account.
             if (!string.IsNullOrWhiteSpace(config.ApiToken))
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiToken);
             using var response = await Http.SendAsync(request);
             if (response.IsSuccessStatusCode)
             {
                 var stored = JsonNode.Parse(await response.Content.ReadAsStringAsync())?["stored"]?.GetValue<bool>() == true;
-                Log.Info($"{data["name"]}: trimis la server ({(stored ? "snapshot nou" : "deja exista")}).");
+                Log.Info($"{data["name"]}: sent to the server ({(stored ? "new snapshot" : "already existed")}).");
                 return true;
             }
-            Log.Warn($"Serverul a răspuns {(int)response.StatusCode} pentru {data["name"]}" +
-                     (response.StatusCode == System.Net.HttpStatusCode.Conflict ? " (personajul e al altui prieten)." : "."));
+            Log.Warn($"Server answered {(int)response.StatusCode} for {data["name"]}" +
+                     (response.StatusCode == System.Net.HttpStatusCode.Conflict ? " (the character belongs to another friend)." : "."));
         }
         catch (Exception ex)
         {
-            Log.Warn($"Nu am putut trimite {data["name"]} la server: {ex.Message}");
+            Log.Warn($"Could not send {data["name"]} to the server: {ex.Message}");
         }
         return false;
     }
 
-    /// <summary>Salvează local ce a văzut pagina, ca să putem depana descoperirea personajelor. Fără cookie-uri.</summary>
+    /// <summary>Saves locally what the page saw, so we can debug character discovery. No cookies.</summary>
     static void WriteDiscoveryDebug(List<CapturedResponse> responses, string html)
     {
         try
@@ -310,7 +310,7 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
         }
         catch (Exception ex)
         {
-            Log.Warn($"Nu am putut scrie fișierele de debug: {ex.Message}");
+            Log.Warn($"Could not write the debug files: {ex.Message}");
         }
     }
 
@@ -323,7 +323,7 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
         }
         catch (Exception ex)
         {
-            Log.Warn($"state.json invalid, încep de la zero: {ex.Message}");
+            Log.Warn($"invalid state.json, starting from scratch: {ex.Message}");
         }
         return [];
     }

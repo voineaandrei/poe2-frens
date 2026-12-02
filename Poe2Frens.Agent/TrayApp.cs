@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace Poe2Frens.Agent;
 
-/// <summary>Aplicația din tray: decide când se sincronizează și oferă meniul.</summary>
+/// <summary>The tray app: decides when to sync and provides the menu.</summary>
 sealed class TrayApp : ApplicationContext
 {
     readonly NotifyIcon _tray;
@@ -19,15 +19,15 @@ sealed class TrayApp : ApplicationContext
     bool _gameWasRunning;
     bool _syncing;
     string? _serverProblem;
-    string? _announcedName;   // numele deja anunțat; inițial cel din config, ca balonul să apară doar la prima conectare
+    string? _announcedName;   // name already announced; initially the one from config, so the balloon only shows on the first connection
 
     public TrayApp()
     {
         _sync = new CharacterSync(_session, () => _settings);
         _announcedName = _settings.FriendName;
 
-        _statusItem = new ToolStripMenuItem("Încă nu s-a sincronizat") { Enabled = false };
-        _autostartItem = new ToolStripMenuItem("Pornește cu Windows") { CheckOnClick = true, Checked = _settings.StartWithWindows };
+        _statusItem = new ToolStripMenuItem("Not synced yet") { Enabled = false };
+        _autostartItem = new ToolStripMenuItem("Start with Windows") { CheckOnClick = true, Checked = _settings.StartWithWindows };
         _autostartItem.CheckedChanged += (_, _) =>
         {
             _settings = Settings.Load();
@@ -36,7 +36,7 @@ sealed class TrayApp : ApplicationContext
             Autostart.Apply(_settings.StartWithWindows);
         };
         Autostart.Apply(_settings.StartWithWindows);
-        _syncItem = new ToolStripMenuItem("Sincronizează acum", null, async (_, _) => await SyncAsync("manual"));
+        _syncItem = new ToolStripMenuItem("Sync now", null, async (_, _) => await SyncAsync("manual"));
         var menu = new ContextMenuStrip();
         menu.Items.AddRange(
         [
@@ -44,13 +44,13 @@ sealed class TrayApp : ApplicationContext
             new ToolStripSeparator(),
             _syncItem,
             new ToolStripMenuItem("Login Path of Exile 2...", null, async (_, _) => await _session.ShowLoginWindowAsync()),
-            new ToolStripMenuItem("Serverul grupului...", null, async (_, _) => { if (ShowSetup()) await SyncAsync("după setarea serverului"); }),
-            new ToolStripMenuItem("Deschide folderul de date", null, (_, _) => OpenPath(AppPaths.Root)),
-            new ToolStripMenuItem("Trimite logurile la server", null, async (_, _) => await SendLogsAsync()),
-            new ToolStripMenuItem("Setări (config.json)", null, (_, _) => OpenPath(AppPaths.ConfigFile)),
+            new ToolStripMenuItem("Group server...", null, async (_, _) => { if (ShowSetup()) await SyncAsync("after setting the server"); }),
+            new ToolStripMenuItem("Open the data folder", null, (_, _) => OpenPath(AppPaths.Root)),
+            new ToolStripMenuItem("Send logs to the server", null, async (_, _) => await SendLogsAsync()),
+            new ToolStripMenuItem("Settings (config.json)", null, (_, _) => OpenPath(AppPaths.ConfigFile)),
             _autostartItem,
             new ToolStripSeparator(),
-            new ToolStripMenuItem("Ieșire", null, (_, _) => ExitThread()),
+            new ToolStripMenuItem("Exit", null, (_, _) => ExitThread()),
         ]);
 
         _tray = new NotifyIcon
@@ -66,14 +66,14 @@ sealed class TrayApp : ApplicationContext
         _timer.Tick += async (_, _) => await OnTickAsync();
         _timer.Start();
 
-        // Prima sincronizare imediat după pornire.
+        // First sync right after startup.
         _ = StartupAsync();
     }
 
     async Task StartupAsync()
     {
         await Task.Delay(2000);
-        await SyncAsync("pornire");
+        await SyncAsync("startup");
     }
 
     bool ShowSetup()
@@ -92,8 +92,8 @@ sealed class TrayApp : ApplicationContext
 
         if (running != _gameWasRunning)
         {
-            Log.Info(running ? "PoE2 a pornit." : "PoE2 s-a închis.");
-            // După închiderea jocului, serverele GGG au nevoie de câteva secunde să salveze personajul.
+            Log.Info(running ? "PoE2 started." : "PoE2 closed.");
+            // After the game closes, GGG's servers need a few seconds to save the character.
             if (!running) _syncAfterGameExitUtc = now.AddSeconds(30);
             _gameWasRunning = running;
         }
@@ -101,30 +101,30 @@ sealed class TrayApp : ApplicationContext
         if (_syncAfterGameExitUtc is { } exitSync && now >= exitSync)
         {
             _syncAfterGameExitUtc = null;
-            await SyncAsync("joc închis");
+            await SyncAsync("game closed");
             return;
         }
 
         var interval = running ? _settings.GameRunningIntervalMinutes : _settings.IdleIntervalMinutes;
         if (interval > 0 && now - _lastSyncUtc >= TimeSpan.FromMinutes(interval))
-            await SyncAsync(running ? "periodic (joc pornit)" : "periodic");
+            await SyncAsync(running ? "periodic (game running)" : "periodic");
     }
 
     async void OnLoginCompleted()
     {
         _session.HideWindow();
-        _tray.ShowBalloonTip(3000, "PoE2 Frens", "Login reușit. Sincronizez personajele...", ToolTipIcon.Info);
-        await SyncAsync("după login");
+        _tray.ShowBalloonTip(3000, "PoE2 Frens", "Logged in. Syncing characters...", ToolTipIcon.Info);
+        await SyncAsync("after login");
     }
 
     async Task SyncAsync(string reason)
     {
-        // Nu folosim WebView-ul cât timp utilizatorul se loghează în el.
+        // Don't use the WebView while the user is logging in with it.
         if (_syncing || _session.IsWindowVisible) return;
         _syncing = true;
         _syncItem.Enabled = false;
-        _statusItem.Text = "Se sincronizează...";
-        Log.Info($"Sincronizare ({reason})");
+        _statusItem.Text = "Syncing...";
+        Log.Info($"Sync ({reason})");
         var openLogin = false;
         var started = DateTime.UtcNow;
 
@@ -135,21 +135,21 @@ sealed class TrayApp : ApplicationContext
             switch (result.Status)
             {
                 case SyncStatus.Ok:
-                    _statusItem.Text = $"Ultima sincronizare {DateTime.Now:HH:mm}: {result.Characters} personaje, {result.Changed} schimbate";
-                    Log.Info($"Gata în {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Characters} personaje, {result.Changed} schimbate, {result.Sent} trimise.");
+                    _statusItem.Text = $"Last sync {DateTime.Now:HH:mm}: {result.Characters} characters, {result.Changed} changed";
+                    Log.Info($"Done in {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Characters} characters, {result.Changed} changed, {result.Sent} sent.");
                     break;
                 case SyncStatus.NeedsLogin:
-                    _statusItem.Text = "Trebuie să te loghezi";
-                    _tray.ShowBalloonTip(5000, "PoE2 Frens", "Nu ești logat pe pathofexile2.com. Dublu-click pe iconiță pentru login.", ToolTipIcon.Warning);
-                    if (reason == "pornire") openLogin = true;
+                    _statusItem.Text = "You need to log in";
+                    _tray.ShowBalloonTip(5000, "PoE2 Frens", "Not logged in on pathofexile2.com. Double-click the icon to log in.", ToolTipIcon.Warning);
+                    if (reason == "startup") openLogin = true;
                     break;
                 case SyncStatus.NoCharactersFound:
-                    _statusItem.Text = "Nu am găsit personaje (vezi folderul debug)";
-                    Log.Warn("Nu am găsit lista de personaje. Vezi debug/discovery.json.");
+                    _statusItem.Text = "No characters found (see the debug folder)";
+                    Log.Warn("Character list not found. See debug/discovery.json.");
                     break;
                 default:
                     _statusItem.Text = $"Eroare: {result.Error}";
-                    Log.Warn($"Sincronizare eșuată după {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Error}");
+                    Log.Warn($"Sync failed after {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Error}");
                     break;
             }
             UpdateServerStatus(result.ServerProblem);
@@ -161,24 +161,24 @@ sealed class TrayApp : ApplicationContext
             _syncItem.Enabled = true;
         }
 
-        // La prima pornire fără sesiune, deschidem direct fereastra de login.
+        // On first start without a session, open the login window right away.
         if (openLogin) await _session.ShowLoginWindowAsync();
     }
 
     async Task SendLogsAsync()
     {
         _settings = Settings.Load();
-        var problem = await LogUpload.SendAsync(_settings, "din meniu");
-        _tray.ShowBalloonTip(4000, "PoE2 Frens", problem ?? "Logurile au fost trimise la serverul grupului.",
+        var problem = await LogUpload.SendAsync(_settings, "from the menu");
+        _tray.ShowBalloonTip(4000, "PoE2 Frens", problem ?? "Logs sent to the group server.",
             problem is null ? ToolTipIcon.Info : ToolTipIcon.Warning);
     }
 
-    /// <summary>Iconiță de avertizare cât timp serverul nu merge. Balonul apare doar la schimbare, nu la fiecare sincronizare.</summary>
+    /// <summary>Warning icon while the server is down. The balloon only shows on a change, not on every sync.</summary>
     void UpdateServerStatus(string? problem)
     {
         if (problem is not null)
         {
-            _statusItem.Text += " · problemă cu serverul";
+            _statusItem.Text += " · server problem";
             _tray.Icon = SystemIcons.Warning;
             _tray.Text = Truncate($"PoE2 Frens: {problem}", 127);
             if (problem != _serverProblem)
@@ -193,13 +193,13 @@ sealed class TrayApp : ApplicationContext
             _tray.Text = Truncate($"PoE2 Frens: {_settings.FriendName}", 127);
             if (_settings.FriendName.Length > 0 && _settings.FriendName != _announcedName)
             {
-                _tray.ShowBalloonTip(4000, "PoE2 Frens", $"Conectat la serverul grupului ca {_settings.FriendName}.", ToolTipIcon.Info);
+                _tray.ShowBalloonTip(4000, "PoE2 Frens", $"Connected to the group server as {_settings.FriendName}.", ToolTipIcon.Info);
                 _announcedName = _settings.FriendName;
             }
             if (_serverProblem is not null)
             {
-                _tray.ShowBalloonTip(3000, "PoE2 Frens", "Conexiunea cu serverul grupului a revenit.", ToolTipIcon.Info);
-                Log.Info("Conexiunea cu serverul a revenit.");
+                _tray.ShowBalloonTip(3000, "PoE2 Frens", "Connection to the group server is back.", ToolTipIcon.Info);
+                Log.Info("Server connection is back.");
             }
         }
         _serverProblem = problem;
