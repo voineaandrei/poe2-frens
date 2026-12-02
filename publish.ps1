@@ -4,10 +4,11 @@ $project = Join-Path $PSScriptRoot 'Poe2Frens.Agent'
 $output = Join-Path $PSScriptRoot 'publish\win-x64'
 Remove-Item $output -Recurse -Force -ErrorAction SilentlyContinue
 
+# No EnableCompressionInSingleFile: a compressed exe is half the size on disk, but .NET has to unpack its libraries
+# into private memory (~67 MB instead of ~22 MB for an agent that runs all day). The zip is compressed anyway.
 dotnet publish $project -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
-    -p:EnableCompressionInSingleFile=true `
     -p:DebugType=none `
     -p:AllowedReferenceRelatedFileExtensions=none `
     -o $output

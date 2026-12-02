@@ -17,10 +17,11 @@ sealed class TrayApp : ApplicationContext
     readonly ItemOverlay _overlay;
     readonly ItemFeed _feed;
     readonly KeyHook _keys = new();
-    readonly ToolStripMenuItem _hotkeyItem;
+    readonly Icon _trayIcon = AppIcon.Sized(SystemInformation.SmallIconSize.Width);
     readonly ToolStripMenuItem _panelItem;
-    readonly HashSet<string> _failedKeys = [];
-    SettingsForm? _settingsForm;                 // the item share settings, while open   // combinations that can't be used, so we warn only once
+    readonly HashSet<string> _failedKeys = [];   // combinations that can't be used, so we warn only once
+    SettingsForm? _settingsForm;                 // the item share settings, while open
+    bool _keysPaused;                            // a new key is being chosen in the settings: the keys don't act
 
     Settings _settings = Settings.Load();
     DateTime _lastSyncUtc = DateTime.MinValue;
@@ -61,12 +62,10 @@ sealed class TrayApp : ApplicationContext
         _overlay.LayoutDone += () => ToggleSettings(open: true);   // back to the settings the layout was opened from
         _feed = new ItemFeed(() => _settings, OnSharedEvent);
         _panelItem = new ToolStripMenuItem("Settings...", null, (_, _) => ToggleSettings(open: true));
-        _hotkeyItem = new ToolStripMenuItem("Share hotkey...", null, (_, _) => ChooseHotkey("share"));
         var itemsMenu = new ToolStripMenuItem("Item share");
         itemsMenu.DropDownItems.AddRange(
         [
             _panelItem,
-            _hotkeyItem,
             new ToolStripMenuItem("History of shared items", null, (_, _) => OpenHistory()),
             new ToolStripMenuItem("Hide the overlay now", null, (_, _) => _overlay.HideNow()),
         ]);
@@ -91,7 +90,7 @@ sealed class TrayApp : ApplicationContext
 
         _tray = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
+            Icon = _trayIcon,
             Text = "PoE2 Frens",
             ContextMenuStrip = menu,
             Visible = true,
@@ -292,7 +291,7 @@ sealed class TrayApp : ApplicationContext
         }
         else
         {
-            _tray.Icon = SystemIcons.Application;
+            _tray.Icon = _trayIcon;
             _tray.Text = Truncate($"PoE2 Frens: {_settings.FriendName}", 127);
             if (_settings.FriendName.Length > 0 && _settings.FriendName != _announcedName)
             {
@@ -355,10 +354,15 @@ sealed class TrayApp : ApplicationContext
     /// The settings key works in game, and also closes the settings window while it's open.</summary>
     void RegisterKeys()
     {
+        if (_keysPaused)
+        {
+            _keys.Unbind("share");
+            _keys.Unbind("settings");
+            return;
+        }
         Bind("share", _settings.ShareHotkey, GameWatcher.IsGameInFront, () => Run(ShareItemAsync));
         Bind("settings", _settings.SettingsHotkey, () => GameWatcher.IsGameInFront() || _settingsForm is not null, () => ToggleSettings());
-        _hotkeyItem.Text = $"Share hotkey ({_keys.Current("share") ?? "not set"})...";
-        _panelItem.Text = $"Settings ({_keys.Current("settings") ?? "no key"})...";
+        _panelItem.Text = $"Settings ({_keys.Current("settings") ?? "no key"}, share: {_keys.Current("share") ?? "not set"})...";
     }
 
     /// <summary>Opens or closes the item share settings window (the settings key, or the tray menu).</summary>
@@ -375,7 +379,7 @@ sealed class TrayApp : ApplicationContext
         var form = new SettingsForm(new SettingsForm.Actions(
             Current: () => _settings,
             Change: ChangeSettings,
-            ChooseKey: ChooseHotkey,
+            PauseKeys: paused => { _keysPaused = paused; RegisterKeys(); },
             ChangeLayout: () => Run(_overlay.StartLayoutAsync),
             OpenHistory: OpenHistory));
         form.FormClosed += (_, _) => { _settingsForm = null; form.Dispose(); };
@@ -397,28 +401,6 @@ sealed class TrayApp : ApplicationContext
             Log.Warn($"Key for {name} \"{wanted}\" can't be used (not a valid key combination).");
             _tray.ShowBalloonTip(6000, "PoE2 Frens", $"The key {wanted} ({name}) can't be used. Choose another one in the settings.", ToolTipIcon.Warning);
         }
-    }
-
-    /// <summary>The "press the new key" dialog for the share key or the settings key; the new combination, or null.</summary>
-    string? ChooseHotkey(string which)
-    {
-        var settingsKey = which == "settings";
-        using var form = settingsKey
-            ? new HotkeyForm(_keys.Current("settings") ?? _settings.SettingsHotkey, "settings key",
-                "In game it opens the item share settings,\nand closes them again.")
-            : new HotkeyForm(_keys.Current("share") ?? _settings.ShareHotkey);
-        // Both keys off while choosing: the current key can be pressed in the dialog, and the settings key can't
-        // close the settings window behind it.
-        _keys.Unbind("share");
-        _keys.Unbind("settings");
-        string? chosen = null;
-        if (form.ShowDialog(_settingsForm) == DialogResult.OK && form.Chosen is { } picked)
-        {
-            chosen = picked;
-            ChangeSettings(s => { if (settingsKey) s.SettingsHotkey = picked; else s.ShareHotkey = picked; });
-        }
-        RegisterKeys();
-        return chosen;
     }
 
     void ChangeSettings(Action<Settings> change)

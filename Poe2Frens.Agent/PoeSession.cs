@@ -36,7 +36,7 @@ sealed class PoeSession : IDisposable
             Width = 1100,
             Height = 850,
             StartPosition = FormStartPosition.CenterScreen,
-            Icon = SystemIcons.Application,
+            Icon = AppIcon.Value,
         };
         _window.Resize += (_, _) => { if (_controller is not null) _controller.Bounds = _window.ClientRectangle; };
         _window.FormClosing += (_, e) =>

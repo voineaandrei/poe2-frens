@@ -15,6 +15,7 @@ sealed class SetupForm : Form
     {
         _settings = settings;
         Text = "PoE2 Frens — server";
+        Icon = AppIcon.Value;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;

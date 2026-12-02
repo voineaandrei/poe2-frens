@@ -59,7 +59,7 @@ sealed class Settings
         ], s => s.AutoUpdate),
         (nameof(ShareHotkey), [
             "The key that shares the item under the mouse with the friends who are online (in game only; the game still",
-            "gets the key). Easier to change from the tray menu (\"Share hotkey...\").",
+            "gets the key). Easier to change from the settings (the settings key, F9).",
         ], s => s.ShareHotkey),
         (nameof(AllowItemOverlays), [
             "true = items your friends share show up on your screen.",

@@ -16,11 +16,13 @@ sealed class SettingsForm : Form
     public sealed record Actions(
         Func<Settings> Current,
         Action<Action<Settings>> Change,
-        Func<string, string?> ChooseKey,   // "share" / "settings" → the new combination, or null if cancelled
+        Action<bool> PauseKeys,   // true while a new key is being chosen: the current keys mustn't act
         Action ChangeLayout,
         Action OpenHistory);
 
     readonly Actions _do;
+    // The key being chosen right here (no second window: it could end up under this always-on-top one).
+    (string Which, Label Key, Button Change)? _choosing;
     readonly IntPtr _previousForeground = GetForegroundWindow();
     readonly Label _shareKey = KeyLabel(), _settingsKey = KeyLabel(), _duration = new() { AutoSize = true, Anchor = AnchorStyles.Left };
     readonly CheckBox _allow = Check("Show friends' items"), _pinned = Check("Keep items until closed"), _own = Check("Show my own shares");
@@ -31,6 +33,7 @@ sealed class SettingsForm : Form
     {
         _do = actions;
         Text = "PoE2 Frens — item share";
+        Icon = AppIcon.Value;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         ShowInTaskbar = false;
@@ -92,8 +95,53 @@ sealed class SettingsForm : Form
         Activate();   // opened from a key pressed in game: come to the front with the focus
     }
 
+    /// <summary>While a key is being chosen, the next key pressed here is the new key; Esc cancels.</summary>
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (_choosing is not { } choosing) return base.ProcessCmdKey(ref msg, keyData);
+        var code = keyData & Keys.KeyCode;
+        if (code is Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin) return true;   // wait for the key itself
+        if (keyData == Keys.Escape) { StopChoosing(); return true; }
+
+        var picked = KeyHook.Format(keyData);
+        var other = choosing.Which == "share" ? _do.Current().SettingsHotkey : _do.Current().ShareHotkey;
+        if (KeyHook.Parse(other) is { } otherKeys && KeyHook.Format(otherKeys) == picked)
+        {
+            choosing.Key.Text = $"{picked} is taken, press another";
+            return true;
+        }
+        _do.Change(s => { if (choosing.Which == "share") s.ShareHotkey = picked; else s.SettingsHotkey = picked; });
+        StopChoosing();
+        return true;
+    }
+
+    void StartChoosing(string which, Label key, Button change)
+    {
+        if (_choosing is not null) StopChoosing();
+        _choosing = (which, key, change);
+        _do.PauseKeys(true);
+        key.Text = "Press a key...";
+        change.Text = "Cancel";
+    }
+
+    void StopChoosing()
+    {
+        if (_choosing is not { } choosing) return;
+        _choosing = null;
+        choosing.Change.Text = "Change...";
+        _do.PauseKeys(false);
+        Fill();
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        StopChoosing();   // only keys pressed in this window count; elsewhere (in game) the keys work again
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        StopChoosing();
         base.OnFormClosed(e);
         if (_previousForeground != IntPtr.Zero) SetForegroundWindow(_previousForeground);
     }
@@ -123,7 +171,8 @@ sealed class SettingsForm : Form
         var change = new Button { Text = "Change...", AutoSize = true };
         change.Click += (_, _) =>
         {
-            if (_do.ChooseKey(which) is not null) Fill();
+            if (_choosing?.Which == which) StopChoosing();
+            else StartChoosing(which, key, change);
         };
         grid.Controls.Add(new Label { Text = name, AutoSize = true, Anchor = AnchorStyles.Left });
         grid.Controls.Add(key);
