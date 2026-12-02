@@ -31,4 +31,39 @@ static class GameWatcher
         }
         return false;
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    /// <summary>True if the window in front belongs to the game (any Path of Exile client).</summary>
+    public static bool IsGameInFront()
+    {
+        GetWindowThreadProcessId(GetForegroundWindow(), out var pid);
+        if (pid == 0) return false;
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            return ProcessNames.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The game's main window, if a Path of Exile client is running and has one.</summary>
+    public static IntPtr GameWindow()
+    {
+        foreach (var name in ProcessNames)
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    if (process.MainWindowHandle != IntPtr.Zero) return process.MainWindowHandle;
+                }
+            }
+        }
+        return IntPtr.Zero;
+    }
 }
