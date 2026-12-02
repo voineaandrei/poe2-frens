@@ -52,6 +52,16 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
                     ? (config.ServerUrl.TrimEnd('/'), config.ApiToken ?? "")
                     : ("", "");
 
+                // Closed for good: Forever never gives up, so this is the server ending the connection (e.g. a clean
+                // close when it stops, which doesn't trigger a reconnect) or a failed reconnect. Start over.
+                if (connection is { State: HubConnectionState.Disconnected })
+                {
+                    await connection.DisposeAsync();
+                    connection = null;
+                    retryAt = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                    Log.Warn("Item feed: the connection was closed; connecting again in 5 s.");
+                }
+
                 if (connection is not null && wanted != target)
                 {
                     await connection.DisposeAsync();
@@ -117,12 +127,7 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
             // A new connection on the server: say again whether we want our own items.
             // (Both run on the UI thread, like the loop above, which reads the same variables.)
             built.Reconnected += _ => { _ui.Post(_ => { Log.Info("Item feed: connected again."); ownSent = null; }, null); return Task.CompletedTask; };
-            // Reconnecting never gives up (Forever), so this only happens when we close it; if not, start over.
-            built.Closed += ex =>
-            {
-                if (ex is not null) _ui.Post(_ => { if (connection == built) { connection = null; retryAt = DateTime.UtcNow + TimeSpan.FromSeconds(5); } }, null);
-                return Task.CompletedTask;
-            };
+            // A closed connection is noticed by the loop above (State == Disconnected), with or without an error.
             return built;
         }
     }

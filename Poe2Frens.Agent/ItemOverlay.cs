@@ -30,6 +30,7 @@ sealed class ItemOverlay : Form
     CoreWebView2Environment? _environment;
     CoreWebView2Controller? _controller;
     string? _pageServer;
+    Uri? _pageUri;                    // the only page the overlay may show and take orders from
     Task? _loading;                   // the page being created: messages arriving meanwhile wait for the same one
     int _pageNumber;                  // which page is current: one created before a Release is thrown away
     bool _ready;
@@ -176,8 +177,17 @@ sealed class ItemOverlay : Form
         webView.Settings.IsZoomControlEnabled = false;
         webView.Settings.AreDevToolsEnabled = false;
         webView.WebMessageReceived += OnPageMessage;
-        // Links in an item (none for now) never open inside the overlay.
+        // The overlay only ever shows the server's overlay page: links, redirects or scripts can't take it anywhere else,
+        // in this window or a new one. Together with the check in OnPageMessage, no other page can give the agent orders
+        // (change settings, or "capture the next key", which would tell that page what the player types).
+        _pageUri = new Uri(server.TrimEnd('/') + "/overlay.html");
         webView.NewWindowRequested += (_, e) => e.Handled = true;
+        webView.NavigationStarting += (_, e) =>
+        {
+            if (IsOurPage(e.Uri)) return;
+            e.Cancel = true;
+            Log.Warn($"Item overlay: blocked a navigation away from the overlay page ({e.Uri}).");
+        };
         webView.NavigationCompleted += (_, e) =>
         {
             if (e.IsSuccess) Log.Info("Item overlay: page loaded.");
@@ -188,13 +198,23 @@ sealed class ItemOverlay : Form
         _controller.GotFocus += (_, _) => { if (MouseButtons == MouseButtons.None) BeginInvoke(() => KeepGameFocused("page took focus")); };
         _controller.IsVisible = true;
         _ready = false;
-        webView.Navigate(server.TrimEnd('/') + "/overlay.html");
+        webView.Navigate(_pageUri.AbsoluteUri);
     }
+
+    /// <summary>The server's overlay.html (any query string or #fragment), nothing else.</summary>
+    bool IsOurPage(string? uri) =>
+        _pageUri is not null && Uri.TryCreate(uri, UriKind.Absolute, out var actual)
+        && Uri.Compare(actual, _pageUri, UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
 
     void Post(object message) => _controller?.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message));
 
     void OnPageMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        if (!IsOurPage(e.Source))
+        {
+            Log.Warn($"Item overlay: ignored a message from another page ({e.Source}).");
+            return;
+        }
         using var doc = JsonDocument.Parse(e.WebMessageAsJson);
         var root = doc.RootElement;
         var type = root.GetProperty("type").GetString();
