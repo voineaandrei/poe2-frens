@@ -1,0 +1,138 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.SignalR.Client;
+
+namespace Poe2Frens.Agent;
+
+/// <summary>
+/// Listens for the items friends share: keeps one live connection open to the server (SignalR, <c>/hubs/items</c>);
+/// the server pushes each item through it as soon as it's shared. Tailscale lets the agent reach the server, not the
+/// other way round, so the agent opens the connection and keeps it open (reconnecting by itself when it drops).
+/// While item overlays are off there's no connection, so the server doesn't count us as online and senders know we
+/// won't see their items. <c>onEvent</c> runs on the UI thread, so it can touch the windows directly.
+/// </summary>
+sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
+{
+    static readonly TimeSpan CheckSettingsEvery = TimeSpan.FromSeconds(3);
+    static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
+
+    readonly SynchronizationContext _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+    CancellationTokenSource? _stop;
+
+    public void Start()
+    {
+        if (_stop is not null) return;
+        _stop = new CancellationTokenSource();
+        _ = RunAsync(_stop.Token);
+    }
+
+    public void Stop()
+    {
+        _stop?.Cancel();
+        _stop = null;
+    }
+
+    /// <summary>Keeps the connection matching the settings: opens it, closes it, or opens a new one when the server or
+    /// the token change; tells the server when "Show my own shares" changes.</summary>
+    async Task RunAsync(CancellationToken stop)
+    {
+        HubConnection? connection = null;
+        (string Url, string Token) target = ("", "");
+        bool? ownSent = null;
+        var backoff = TimeSpan.Zero;
+        var retryAt = DateTime.MinValue;
+        string? problem = null;   // logged once, until the connection works again
+
+        try
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var config = settings();
+                var wanted = config.AllowItemOverlays && !string.IsNullOrWhiteSpace(config.ServerUrl)
+                    ? (config.ServerUrl.TrimEnd('/'), config.ApiToken ?? "")
+                    : ("", "");
+
+                if (connection is not null && wanted != target)
+                {
+                    await connection.DisposeAsync();
+                    connection = null;
+                    Log.Info(wanted.Item1.Length == 0 ? "Item feed: stopped (item overlays are off)." : "Item feed: the server changed; connecting again.");
+                }
+
+                if (connection is null && wanted.Item1.Length > 0 && DateTime.UtcNow >= retryAt)
+                {
+                    var next = Build(wanted.Item1, wanted.Item2);
+                    try
+                    {
+                        await next.StartAsync(stop);
+                        connection = next;
+                        target = wanted;
+                        ownSent = null;
+                        Log.Info(problem is null ? "Item feed: listening for shared items." : "Item feed: connected again.");
+                        problem = null;
+                        backoff = TimeSpan.Zero;
+                    }
+                    catch (Exception ex) when (!stop.IsCancellationRequested)
+                    {
+                        await next.DisposeAsync();
+                        if (ex.Message != problem) Log.Warn($"Item feed: {ex.Message}. Trying again in a while.");
+                        problem = ex.Message;
+                        backoff = backoff == TimeSpan.Zero ? TimeSpan.FromSeconds(5) : TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, MaxBackoff.Ticks));
+                        retryAt = DateTime.UtcNow + backoff;
+                    }
+                }
+
+                // "Show my own shares": the server sends us our own items too (to try the overlay alone).
+                if (connection is { State: HubConnectionState.Connected } && ownSent != config.ShowMyOwnItems)
+                {
+                    try { await connection.InvokeAsync("Listen", config.ShowMyOwnItems, stop); ownSent = config.ShowMyOwnItems; }
+                    catch (Exception ex) when (!stop.IsCancellationRequested) { Log.Warn($"Item feed: couldn't change what we listen to ({ex.Message})."); }
+                }
+
+                await Task.Delay(CheckSettingsEvery, stop);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally
+        {
+            if (connection is not null) await connection.DisposeAsync();
+        }
+
+        HubConnection Build(string server, string token)
+        {
+            var built = new HubConnectionBuilder()
+                .WithUrl(server + "/hubs/items", options =>
+                {
+                    // The token for the agent on the server's PC; friends are recognized by their Tailscale address.
+                    if (token.Length > 0) options.Headers["Authorization"] = "Bearer " + token;
+                })
+                .WithAutomaticReconnect(new Forever())
+                .Build();
+            built.On<JsonElement>("item", e => _ui.Post(_ =>
+            {
+                try { if (JsonNode.Parse(e.GetRawText()) is JsonObject ev) onEvent(ev); }
+                catch (Exception ex) { Log.Error("Couldn't show a shared item", ex); }
+            }, null));
+            built.Reconnecting += ex => { Log.Warn($"Item feed: connection lost ({ex?.Message ?? "closed"}); reconnecting."); return Task.CompletedTask; };
+            // A new connection on the server: say again whether we want our own items.
+            // (Both run on the UI thread, like the loop above, which reads the same variables.)
+            built.Reconnected += _ => { _ui.Post(_ => { Log.Info("Item feed: connected again."); ownSent = null; }, null); return Task.CompletedTask; };
+            // Reconnecting never gives up (Forever), so this only happens when we close it; if not, start over.
+            built.Closed += ex =>
+            {
+                if (ex is not null) _ui.Post(_ => { if (connection == built) { connection = null; retryAt = DateTime.UtcNow + TimeSpan.FromSeconds(5); } }, null);
+                return Task.CompletedTask;
+            };
+            return built;
+        }
+    }
+
+    /// <summary>Reconnects after 0, 2, 5, 10 s, then every 30 s, for as long as it takes (the server restarting, sleep,
+    /// Tailscale down).</summary>
+    sealed class Forever : IRetryPolicy
+    {
+        static readonly TimeSpan[] Delays = [TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
+        public TimeSpan? NextRetryDelay(RetryContext context) =>
+            context.PreviousRetryCount < Delays.Length ? Delays[context.PreviousRetryCount] : MaxBackoff;
+    }
+}
