@@ -34,4 +34,18 @@ Datele agentului stau în `%LOCALAPPDATA%\Poe2Frens` (config.json, loguri, snaps
 
 - Textele pentru utilizator (tray, mesaje) și comentariile sunt în română; README-ul la fel.
 - Cod simplu și direct; fără dependențe noi fără motiv.
-- Lucrul în echipă: branch și pull request, nu push direct pe `main`.
+
+## Lucrul pe GitHub: totul trece prin review
+
+Proprietarul proiectului e `voineaandrei`. Doar el aduce cod pe `main`, după ce îl verifică.
+Afli cine ești cu `gh api user --jq .login`.
+
+Dacă nu ești `voineaandrei` (colaborator):
+- Nu face niciodată push pe `main`, nu face merge la pull request-uri și nu folosi force-push pe branch-uri care nu sunt ale tale.
+- Lucrează pe un branch nou, pornit din `main`-ul la zi: `<numele-tău>/<subiect>`, de ex. `mihai/top-items`.
+- Commit-uri mici, cu mesaje clare. Înainte de push, verifică diff-ul (regulile de securitate de mai sus).
+- Urcă branch-ul și deschide un pull request spre `main` (`gh pr create`). În descriere scrie ce face, de ce și cum ai testat.
+- Dacă `main` s-a mișcat între timp, adu-l în branch-ul tău (rebase sau merge), nu rescrie istoricul de pe `main`.
+- După review, `voineaandrei` face merge sau cere modificări; le faci pe același branch.
+
+Proprietarul poate lucra direct pe `main`.
