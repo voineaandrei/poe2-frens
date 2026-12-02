@@ -20,9 +20,17 @@ sealed class TrayApp : ApplicationContext
     bool _syncing;
     string? _serverProblem;
     string? _announcedName;   // name already announced; initially the one from config, so the balloon only shows on the first connection
+    readonly Version? _updatedFrom;
+    DateTime _nextUpdateCheckUtc = DateTime.MaxValue;   // set after the first sync
+    bool _updating;
+    Version? _announcedUpdate;   // with AutoUpdate off, each new version is announced once
 
-    public TrayApp()
+    static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(6);
+    static readonly TimeSpan UpdateRetryInterval = TimeSpan.FromHours(1);
+
+    public TrayApp(Version? updatedFrom)
     {
+        _updatedFrom = updatedFrom;
         _sync = new CharacterSync(_session, () => _settings);
         _announcedName = _settings.FriendName;
 
@@ -47,6 +55,7 @@ sealed class TrayApp : ApplicationContext
             new ToolStripMenuItem("Group server...", null, async (_, _) => { if (ShowSetup()) await SyncAsync("after setting the server"); }),
             new ToolStripMenuItem("Open the data folder", null, (_, _) => OpenPath(AppPaths.Root)),
             new ToolStripMenuItem("Send logs to the server", null, async (_, _) => await SendLogsAsync()),
+            new ToolStripMenuItem($"Check for updates (you have v{Updater.Current.ToString(3)})", null, async (_, _) => await CheckForUpdateAsync(manual: true)),
             new ToolStripMenuItem("Settings (config.json)", null, (_, _) => OpenPath(AppPaths.ConfigFile)),
             _autostartItem,
             new ToolStripSeparator(),
@@ -73,7 +82,11 @@ sealed class TrayApp : ApplicationContext
     async Task StartupAsync()
     {
         await Task.Delay(2000);
+        if (_updatedFrom is not null)
+            _tray.ShowBalloonTip(4000, "PoE2 Frens", $"Updated to v{Updater.Current.ToString(3)}.", ToolTipIcon.Info);
+        Updater.CleanUp();   // again, in case the previous agent was still closing when we started
         await SyncAsync("startup");
+        _nextUpdateCheckUtc = DateTime.UtcNow;
     }
 
     bool ShowSetup()
@@ -108,6 +121,65 @@ sealed class TrayApp : ApplicationContext
         var interval = running ? _settings.GameRunningIntervalMinutes : _settings.IdleIntervalMinutes;
         if (interval > 0 && now - _lastSyncUtc >= TimeSpan.FromMinutes(interval))
             await SyncAsync(running ? "periodic (game running)" : "periodic");
+
+        if (now >= _nextUpdateCheckUtc && !_syncing && !_session.IsWindowVisible)
+            await CheckForUpdateAsync(manual: false);
+    }
+
+    /// <summary>
+    /// Looks for a newer release and, if allowed, installs it and restarts. Never runs during a sync
+    /// (the restart would cut it short) or while the login window is open.
+    /// </summary>
+    async Task CheckForUpdateAsync(bool manual)
+    {
+        if (_updating) return;
+        if (_syncing || _session.IsWindowVisible)
+        {
+            if (manual) _tray.ShowBalloonTip(3000, "PoE2 Frens", "Busy syncing; try again in a moment.", ToolTipIcon.Info);
+            return;
+        }
+        _updating = true;
+        _nextUpdateCheckUtc = DateTime.UtcNow + UpdateCheckInterval;
+        try
+        {
+            var release = await Updater.FindNewerAsync();
+            if (release is null)
+            {
+                if (manual) _tray.ShowBalloonTip(3000, "PoE2 Frens", $"You have the latest version (v{Updater.Current.ToString(3)}).", ToolTipIcon.Info);
+                return;
+            }
+
+            Log.Info($"Update: {release.Tag} is available (running v{Updater.Current}).");
+            if (!Updater.CanInstall)
+            {
+                if (manual) _tray.ShowBalloonTip(5000, "PoE2 Frens", $"{release.Tag} is available. This is a dev build, so it doesn't update itself.", ToolTipIcon.Info);
+                return;
+            }
+            if (!manual && !_settings.AutoUpdate)
+            {
+                if (release.Version != _announcedUpdate)
+                    _tray.ShowBalloonTip(8000, "PoE2 Frens", $"{release.Tag} is available. Install it from 'Check for updates' in the menu.", ToolTipIcon.Info);
+                _announcedUpdate = release.Version;
+                return;
+            }
+
+            _statusItem.Text = $"Downloading {release.Tag}...";
+            var folder = await Updater.DownloadAsync(release);
+            Log.Info($"Update: {release.Tag} downloaded and verified; restarting.");
+            Updater.Install(folder);
+            ExitThread();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Update failed", ex);
+            _nextUpdateCheckUtc = DateTime.UtcNow + UpdateRetryInterval;
+            _statusItem.Text = "Update failed (see the log)";
+            if (manual) _tray.ShowBalloonTip(5000, "PoE2 Frens", $"The update failed: {ex.Message}", ToolTipIcon.Warning);
+        }
+        finally
+        {
+            _updating = false;
+        }
     }
 
     async void OnLoginCompleted()
@@ -120,7 +192,7 @@ sealed class TrayApp : ApplicationContext
     async Task SyncAsync(string reason)
     {
         // Don't use the WebView while the user is logging in with it.
-        if (_syncing || _session.IsWindowVisible) return;
+        if (_syncing || _updating || _session.IsWindowVisible) return;
         _syncing = true;
         _syncItem.Enabled = false;
         _statusItem.Text = "Syncing...";

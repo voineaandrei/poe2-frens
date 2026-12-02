@@ -31,6 +31,15 @@ cd Poe2Frens.Agent; dotnet build
 
 The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (config.json, logs, snapshots).
 
+## Auto-update (`Updater.cs`)
+
+- The agent installs the latest GitHub release of this repo by itself; see "Releasing a new version" in README.md.
+  The release tag must equal the csproj `<Version>` (with a `v` in front), or agents refuse the update.
+- Only the published single-file exe updates itself. A `dotnet build` exe only reports a newer version.
+- To test without publishing a release, set `POE2FRENS_UPDATE_URL` to a local URL serving a JSON shaped like GitHub's
+  "latest release" answer (`tag_name`, `assets[].name`, `.digest`, `.browser_download_url`).
+- A change to the update logic only reaches friends one release later: their running agent uses its own copy.
+
 ## Style
 
 - Everything is in English: user-facing texts (tray, messages), comments, docs and commit messages.

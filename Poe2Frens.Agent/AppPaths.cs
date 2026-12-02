@@ -13,6 +13,8 @@ static class AppPaths
     public static string Logs => Path.Combine(Root, "logs");
     public static string ConfigFile => Path.Combine(Root, "config.json");
     public static string StateFile => Path.Combine(Root, "state.json");
+    /// <summary>Where a new version is downloaded and unpacked; emptied after every update.</summary>
+    public static string Update => Path.Combine(Root, "update");
 
     public static void Ensure()
     {

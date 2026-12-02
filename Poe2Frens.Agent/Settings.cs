@@ -13,6 +13,7 @@ sealed class Settings
     public int GameRunningIntervalMinutes { get; set; } = 10;
     public int IdleIntervalMinutes { get; set; } = 0;
     public int DelayBetweenCharactersMs { get; set; } = 1500;
+    public bool AutoUpdate { get; set; } = true;
 
     /// <summary>
     /// The comments written above each setting in config.json, in file order.
@@ -44,6 +45,10 @@ sealed class Settings
         (nameof(DelayBetweenCharactersMs), [
             "Pause between characters, in milliseconds, so we don't load GGG's site. Don't go much below 1000.",
         ], s => s.DelayBetweenCharactersMs),
+        (nameof(AutoUpdate), [
+            "true = new versions from GitHub install by themselves (the agent restarts in a second).",
+            "false = you only get a notification, and install from 'Check for updates' in the menu.",
+        ], s => s.AutoUpdate),
     ];
 
     // Non-ASCII characters and quotes stay readable in the file (it's local only, never in a web page).
