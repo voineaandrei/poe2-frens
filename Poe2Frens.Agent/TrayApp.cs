@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 
 namespace Poe2Frens.Agent;
 
@@ -12,6 +14,12 @@ sealed class TrayApp : ApplicationContext
     readonly PoeSession _session = new();
     readonly CharacterSync _sync;
     readonly System.Windows.Forms.Timer _timer = new() { Interval = 15_000 };
+    readonly ItemOverlay _overlay;
+    readonly ItemFeed _feed;
+    readonly KeyHook _keys = new();
+    readonly ToolStripMenuItem _hotkeyItem;
+    readonly ToolStripMenuItem _panelItem;
+    readonly HashSet<string> _failedKeys = [];   // combinations that can't be used, so we warn only once
 
     Settings _settings = Settings.Load();
     DateTime _lastSyncUtc = DateTime.MinValue;
@@ -45,12 +53,29 @@ sealed class TrayApp : ApplicationContext
         };
         Autostart.Apply(_settings.StartWithWindows);
         _syncItem = new ToolStripMenuItem("Sync now", null, async (_, _) => await SyncAsync("manual"));
+
+        // Item share: the overlay that shows friends' items, the feed that brings them, the key that shares yours.
+        // The settings (on screen, over the game) hold the rest: what to show, for how long, where and how big.
+        _overlay = new ItemOverlay(() => _settings, ChangeSettings, _keys, OpenHistory);
+        _feed = new ItemFeed(() => _settings, OnSharedEvent);
+        _panelItem = new ToolStripMenuItem("Settings on screen", null, (_, _) => Run(() => _overlay.TogglePanelAsync(true)));
+        _hotkeyItem = new ToolStripMenuItem("Share hotkey...", null, (_, _) => ChooseHotkey());
+        var itemsMenu = new ToolStripMenuItem("Item share");
+        itemsMenu.DropDownItems.AddRange(
+        [
+            _panelItem,
+            _hotkeyItem,
+            new ToolStripMenuItem("History of shared items", null, (_, _) => OpenHistory()),
+            new ToolStripMenuItem("Hide the overlay now", null, (_, _) => _overlay.HideNow()),
+        ]);
+
         var menu = new ContextMenuStrip();
         menu.Items.AddRange(
         [
             _statusItem,
             new ToolStripSeparator(),
             _syncItem,
+            itemsMenu,
             new ToolStripMenuItem("Login Path of Exile 2...", null, async (_, _) => await _session.ShowLoginWindowAsync()),
             new ToolStripMenuItem("Group server...", null, async (_, _) => { if (ShowSetup()) await SyncAsync("after setting the server"); }),
             new ToolStripMenuItem("Open the data folder", null, (_, _) => OpenPath(AppPaths.Root)),
@@ -74,6 +99,8 @@ sealed class TrayApp : ApplicationContext
         _session.LoginCompleted += OnLoginCompleted;
         _timer.Tick += async (_, _) => await OnTickAsync();
         _timer.Start();
+        RegisterKeys();
+        _feed.Start();
 
         // First sync right after startup.
         _ = StartupAsync();
@@ -100,6 +127,7 @@ sealed class TrayApp : ApplicationContext
     async Task OnTickAsync()
     {
         _settings = Settings.Load();
+        RegisterKeys();
         var running = GameWatcher.IsPoe2Running();
         var now = DateTime.UtcNow;
 
@@ -277,6 +305,107 @@ sealed class TrayApp : ApplicationContext
         _serverProblem = problem;
     }
 
+    // ---------- Item share ----------
+
+    /// <summary>An event from the server: a friend's item to show, or the same item again (restart its countdown).</summary>
+    void OnSharedEvent(JsonObject e)
+    {
+        var itemId = e["itemId"]?.GetValue<long>() ?? 0;
+        switch (e["type"]?.GetValue<string>())
+        {
+            case "item":
+                var from = e["from"]?.GetValue<string>() ?? "A friend";
+                Log.Info($"Item share: {from} shared item #{itemId}.");
+                Run(() => _overlay.ShowItemAsync(itemId, from, e["text"]?.GetValue<string>() ?? "", from == _settings.FriendName));
+                break;
+            case "refresh":
+                Run(() => _overlay.RefreshAsync(itemId));
+                break;
+        }
+    }
+
+    /// <summary>The share key: copies the item under the mouse (the game's Ctrl+Alt+C) and sends it.</summary>
+    async Task ShareItemAsync()
+    {
+        _settings = Settings.Load();
+        var text = await ItemCopy.CopyHoveredItemAsync() ?? "";
+        if (!ItemShare.LooksLikeItem(text))
+        {
+            Log.Info("Item share: no item under the mouse.");
+            await NotifyAsync("No item under the mouse. Hover an item, then press the key.", warn: true);
+            return;
+        }
+        var (message, ok) = await ItemShare.SendAsync(_settings, text);
+        await NotifyAsync(message, warn: !ok);
+    }
+
+    /// <summary>A short message for the player, in the overlay (seen over the game); a tray balloon without a server.</summary>
+    async Task NotifyAsync(string text, bool warn)
+    {
+        if (string.IsNullOrWhiteSpace(_settings.ServerUrl))
+            _tray.ShowBalloonTip(4000, "PoE2 Frens", text, warn ? ToolTipIcon.Warning : ToolTipIcon.Info);
+        else
+            await _overlay.ToastAsync(text, warn);
+    }
+
+    /// <summary>The share key and the settings key from config.json (again on every tick, in case the file changed).
+    /// Esc closes the settings while they're open (and the game doesn't get that Esc).</summary>
+    void RegisterKeys()
+    {
+        Bind("share", _settings.ShareHotkey, GameWatcher.IsGameInFront, () => Run(ShareItemAsync));
+        Bind("settings", _settings.SettingsHotkey, () => GameWatcher.IsGameInFront() || _overlay.PanelOpen, () => Run(() => _overlay.TogglePanelAsync()));
+        _keys.Bind("close", "Escape", () => _overlay.PanelOpen, () => Run(() => _overlay.TogglePanelAsync(false)), swallow: true);
+        _hotkeyItem.Text = $"Share hotkey ({_keys.Current("share") ?? "not set"})...";
+        _panelItem.Text = $"Settings on screen ({_keys.Current("settings") ?? "no key"})";
+    }
+
+    void Bind(string name, string text, Func<bool> when, Action action)
+    {
+        var wanted = KeyHook.Parse(text) is { } keys ? KeyHook.Format(keys) : text;
+        if (_keys.Current(name) == wanted) return;
+        if (_keys.Bind(name, wanted, when, action))
+        {
+            _failedKeys.Remove(wanted);
+            Log.Info($"Key for {name}: {wanted}");
+        }
+        else if (_failedKeys.Add(wanted))
+        {
+            Log.Warn($"Key for {name} \"{wanted}\" can't be used (not a valid key combination).");
+            _tray.ShowBalloonTip(6000, "PoE2 Frens", $"The key {wanted} ({name}) can't be used. Choose another one in the settings.", ToolTipIcon.Warning);
+        }
+    }
+
+    void ChooseHotkey()
+    {
+        using var form = new HotkeyForm(_keys.Current("share") ?? _settings.ShareHotkey);
+        _keys.Unbind("share");   // so the current key can be pressed in the dialog
+        if (form.ShowDialog() == DialogResult.OK && form.Chosen is { } chosen) ChangeSettings(s => s.ShareHotkey = chosen);
+        RegisterKeys();
+    }
+
+    void ChangeSettings(Action<Settings> change)
+    {
+        _settings = Settings.Load();
+        change(_settings);
+        _settings.Save();
+        RegisterKeys();   // a key changed in the settings works at once
+    }
+
+    void OpenHistory()
+    {
+        if (string.IsNullOrWhiteSpace(_settings.ServerUrl))
+            _tray.ShowBalloonTip(4000, "PoE2 Frens", "The group server isn't found yet.", ToolTipIcon.Warning);
+        else
+            OpenPath(_settings.ServerUrl.TrimEnd('/') + "/#shared");
+    }
+
+    /// <summary>Starts a task from a UI event and logs it if it fails.</summary>
+    static async void Run(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) { Log.Error("Item share failed", ex); }
+    }
+
     static string Truncate(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
 
     static void OpenPath(string path) =>
@@ -285,6 +414,9 @@ sealed class TrayApp : ApplicationContext
     protected override void ExitThreadCore()
     {
         _timer.Stop();
+        _feed.Stop();
+        _keys.Dispose();
+        _overlay.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
         _session.Dispose();

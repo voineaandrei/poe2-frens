@@ -14,6 +14,14 @@ sealed class Settings
     public int IdleIntervalMinutes { get; set; } = 0;
     public int DelayBetweenCharactersMs { get; set; } = 1500;
     public bool AutoUpdate { get; set; } = true;
+    public string ShareHotkey { get; set; } = "Ctrl+Shift+S";
+    public bool AllowItemOverlays { get; set; } = true;
+    public int ItemOverlaySeconds { get; set; } = 12;
+    public bool PinItemsByDefault { get; set; } = false;
+    public bool ShowMyOwnItems { get; set; } = false;
+    public string SettingsHotkey { get; set; } = "F9";
+    public double OverlayOpacity { get; set; } = 0.9;
+    public OverlayLayout Layout { get; set; } = new();
 
     /// <summary>
     /// The comments written above each setting in config.json, in file order.
@@ -49,6 +57,32 @@ sealed class Settings
             "true = new versions from GitHub install by themselves (the agent restarts in a second).",
             "false = you only get a notification, and install from 'Check for updates' in the menu.",
         ], s => s.AutoUpdate),
+        (nameof(ShareHotkey), [
+            "The key that shares the item under the mouse with the friends who are online (in game only; the game still",
+            "gets the key). Easier to change from the tray menu (\"Share hotkey...\").",
+        ], s => s.ShareHotkey),
+        (nameof(AllowItemOverlays), [
+            "true = items your friends share show up on your screen.",
+        ], s => s.AllowItemOverlays),
+        (nameof(ItemOverlaySeconds), [
+            "How many seconds a shared item stays on screen. Hovering the item pauses it.",
+        ], s => s.ItemOverlaySeconds),
+        (nameof(PinItemsByDefault), [
+            "true = shared items stay on screen until you close them (X).",
+        ], s => s.PinItemsByDefault),
+        (nameof(ShowMyOwnItems), [
+            "true = the items you share also show up on your own screen (to try the overlay alone).",
+        ], s => s.ShowMyOwnItems),
+        (nameof(SettingsHotkey), [
+            "The key that opens the item share settings on screen, over the game (the game still gets the key).",
+        ], s => s.SettingsHotkey),
+        (nameof(OverlayOpacity), [
+            "How opaque shared items and messages are, from 0.3 to 1. Easier from the settings (\"Change layout\").",
+        ], s => s.OverlayOpacity),
+        (nameof(Layout), [
+            "Where shared items and messages appear, and how big. Positions are in screen points from the top-left;",
+            "-1 = the default place. Easier from the settings (\"Change layout\").",
+        ], s => s.Layout),
     ];
 
     // Non-ASCII characters and quotes stay readable in the file (it's local only, never in a web page).
@@ -102,4 +136,15 @@ sealed class Settings
         text.AppendLine("}");
         return text.ToString();
     }
+}
+
+/// <summary>Where the overlay's two zones are: the shared items and the messages ("Sent to Andrei").</summary>
+sealed class OverlayLayout
+{
+    public double ItemsX { get; set; } = -1;
+    public double ItemsY { get; set; } = -1;
+    public double ItemsScale { get; set; } = 1;
+    public double ToastsX { get; set; } = -1;
+    public double ToastsY { get; set; } = -1;
+    public double ToastsScale { get; set; } = 1;
 }
