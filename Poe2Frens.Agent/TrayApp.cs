@@ -19,7 +19,8 @@ sealed class TrayApp : ApplicationContext
     readonly KeyHook _keys = new();
     readonly ToolStripMenuItem _hotkeyItem;
     readonly ToolStripMenuItem _panelItem;
-    readonly HashSet<string> _failedKeys = [];   // combinations that can't be used, so we warn only once
+    readonly HashSet<string> _failedKeys = [];
+    SettingsForm? _settingsForm;                 // the item share settings, while open   // combinations that can't be used, so we warn only once
 
     Settings _settings = Settings.Load();
     DateTime _lastSyncUtc = DateTime.MinValue;
@@ -56,10 +57,11 @@ sealed class TrayApp : ApplicationContext
 
         // Item share: the overlay that shows friends' items, the feed that brings them, the key that shares yours.
         // The settings (on screen, over the game) hold the rest: what to show, for how long, where and how big.
-        _overlay = new ItemOverlay(() => _settings, ChangeSettings, _keys, OpenHistory);
+        _overlay = new ItemOverlay(() => _settings, ChangeSettings, _keys);
+        _overlay.LayoutDone += () => ToggleSettings(open: true);   // back to the settings the layout was opened from
         _feed = new ItemFeed(() => _settings, OnSharedEvent);
-        _panelItem = new ToolStripMenuItem("Settings on screen", null, (_, _) => Run(() => _overlay.TogglePanelAsync(true)));
-        _hotkeyItem = new ToolStripMenuItem("Share hotkey...", null, (_, _) => ChooseHotkey());
+        _panelItem = new ToolStripMenuItem("Settings...", null, (_, _) => ToggleSettings(open: true));
+        _hotkeyItem = new ToolStripMenuItem("Share hotkey...", null, (_, _) => ChooseHotkey("share"));
         var itemsMenu = new ToolStripMenuItem("Item share");
         itemsMenu.DropDownItems.AddRange(
         [
@@ -95,6 +97,7 @@ sealed class TrayApp : ApplicationContext
             Visible = true,
         };
         _tray.DoubleClick += async (_, _) => await _session.ShowLoginWindowAsync();
+        _overlay.PageFailed += message => _tray.ShowBalloonTip(6000, "PoE2 Frens", message, ToolTipIcon.Warning);
 
         _session.LoginCompleted += OnLoginCompleted;
         _timer.Tick += async (_, _) => await OnTickAsync();
@@ -349,14 +352,35 @@ sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>The share key and the settings key from config.json (again on every tick, in case the file changed).
-    /// Esc closes the settings while they're open (and the game doesn't get that Esc).</summary>
+    /// The settings key works in game, and also closes the settings window while it's open.</summary>
     void RegisterKeys()
     {
         Bind("share", _settings.ShareHotkey, GameWatcher.IsGameInFront, () => Run(ShareItemAsync));
-        Bind("settings", _settings.SettingsHotkey, () => GameWatcher.IsGameInFront() || _overlay.PanelOpen, () => Run(() => _overlay.TogglePanelAsync()));
-        _keys.Bind("close", "Escape", () => _overlay.PanelOpen, () => Run(() => _overlay.TogglePanelAsync(false)), swallow: true);
+        Bind("settings", _settings.SettingsHotkey, () => GameWatcher.IsGameInFront() || _settingsForm is not null, () => ToggleSettings());
         _hotkeyItem.Text = $"Share hotkey ({_keys.Current("share") ?? "not set"})...";
-        _panelItem.Text = $"Settings on screen ({_keys.Current("settings") ?? "no key"})";
+        _panelItem.Text = $"Settings ({_keys.Current("settings") ?? "no key"})...";
+    }
+
+    /// <summary>Opens or closes the item share settings window (the settings key, or the tray menu).</summary>
+    void ToggleSettings(bool? open = null)
+    {
+        if (_settingsForm is { } current)
+        {
+            if (open == true) current.Activate();
+            else current.Close();
+            return;
+        }
+        if (open == false) return;
+
+        var form = new SettingsForm(new SettingsForm.Actions(
+            Current: () => _settings,
+            Change: ChangeSettings,
+            ChooseKey: ChooseHotkey,
+            ChangeLayout: () => Run(_overlay.StartLayoutAsync),
+            OpenHistory: OpenHistory));
+        form.FormClosed += (_, _) => { _settingsForm = null; form.Dispose(); };
+        _settingsForm = form;
+        form.Show();
     }
 
     void Bind(string name, string text, Func<bool> when, Action action)
@@ -375,12 +399,26 @@ sealed class TrayApp : ApplicationContext
         }
     }
 
-    void ChooseHotkey()
+    /// <summary>The "press the new key" dialog for the share key or the settings key; the new combination, or null.</summary>
+    string? ChooseHotkey(string which)
     {
-        using var form = new HotkeyForm(_keys.Current("share") ?? _settings.ShareHotkey);
-        _keys.Unbind("share");   // so the current key can be pressed in the dialog
-        if (form.ShowDialog() == DialogResult.OK && form.Chosen is { } chosen) ChangeSettings(s => s.ShareHotkey = chosen);
+        var settingsKey = which == "settings";
+        using var form = settingsKey
+            ? new HotkeyForm(_keys.Current("settings") ?? _settings.SettingsHotkey, "settings key",
+                "In game it opens the item share settings,\nand closes them again.")
+            : new HotkeyForm(_keys.Current("share") ?? _settings.ShareHotkey);
+        // Both keys off while choosing: the current key can be pressed in the dialog, and the settings key can't
+        // close the settings window behind it.
+        _keys.Unbind("share");
+        _keys.Unbind("settings");
+        string? chosen = null;
+        if (form.ShowDialog(_settingsForm) == DialogResult.OK && form.Chosen is { } picked)
+        {
+            chosen = picked;
+            ChangeSettings(s => { if (settingsKey) s.SettingsHotkey = picked; else s.ShareHotkey = picked; });
+        }
         RegisterKeys();
+        return chosen;
     }
 
     void ChangeSettings(Action<Settings> change)
@@ -389,6 +427,7 @@ sealed class TrayApp : ApplicationContext
         change(_settings);
         _settings.Save();
         RegisterKeys();   // a key changed in the settings works at once
+        _overlay.PushSettings();
     }
 
     void OpenHistory()

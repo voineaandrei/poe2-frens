@@ -102,6 +102,7 @@ sealed class Settings
             {
                 var text = File.ReadAllText(AppPaths.ConfigFile);
                 var settings = JsonSerializer.Deserialize<Settings>(text, ReadOptions) ?? new Settings();
+                settings.ServerUrl = NormalizeServerUrl(settings.ServerUrl);
                 // Files written by old versions have no comments: add them once.
                 if (!text.TrimStart().StartsWith("//", StringComparison.Ordinal)) settings.Save();
                 return settings;
@@ -116,6 +117,14 @@ sealed class Settings
         var created = new Settings();
         created.Save();
         return created;
+    }
+
+    /// <summary>"localhost:5080/" → "http://localhost:5080". Without a scheme, HttpClient, SignalR and the overlay's
+    /// page check would each read "localhost" as the scheme.</summary>
+    public static string NormalizeServerUrl(string? url)
+    {
+        var trimmed = (url ?? "").Trim().TrimEnd('/');
+        return trimmed.Length > 0 && !trimmed.Contains("://", StringComparison.Ordinal) ? "http://" + trimmed : trimmed;
     }
 
     public void Save() => File.WriteAllText(AppPaths.ConfigFile, ToCommentedJson());

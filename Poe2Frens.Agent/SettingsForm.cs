@@ -1,0 +1,150 @@
+using System.Runtime.InteropServices;
+
+namespace Poe2Frens.Agent;
+
+/// <summary>
+/// The item share settings (the settings key, F9 by default, or the tray menu). A plain window of the agent: it works
+/// without the group server, because everything here lives in config.json. Every change is saved at once.
+/// Only "Change layout" needs the server: the zones are moved on the overlay itself, with sample items drawn like the game.
+/// When it closes, the focus goes back to the window that had it (normally the game).
+/// </summary>
+sealed class SettingsForm : Form
+{
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    public sealed record Actions(
+        Func<Settings> Current,
+        Action<Action<Settings>> Change,
+        Func<string, string?> ChooseKey,   // "share" / "settings" → the new combination, or null if cancelled
+        Action ChangeLayout,
+        Action OpenHistory);
+
+    readonly Actions _do;
+    readonly IntPtr _previousForeground = GetForegroundWindow();
+    readonly Label _shareKey = KeyLabel(), _settingsKey = KeyLabel(), _duration = new() { AutoSize = true, Anchor = AnchorStyles.Left };
+    readonly CheckBox _allow = Check("Show friends' items"), _pinned = Check("Keep items until closed"), _own = Check("Show my own shares");
+    readonly TrackBar _durationBar = new() { Minimum = 3, Maximum = 60, TickFrequency = 3, SmallChange = 1, LargeChange = 5, Width = 200, AutoSize = false, Height = 30 };
+    bool _filling;
+
+    public SettingsForm(Actions actions)
+    {
+        _do = actions;
+        Text = "PoE2 Frens — item share";
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        ShowInTaskbar = false;
+        TopMost = true;   // over the game (Windowed or Windowed Fullscreen)
+        StartPosition = FormStartPosition.CenterScreen;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Padding = new Padding(14);
+        KeyPreview = true;
+
+        var grid = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, Dock = DockStyle.Fill };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        AddKeyRow(grid, "Share item", _shareKey, "share");
+        AddKeyRow(grid, "Open settings", _settingsKey, "settings");
+        AddFullRow(grid, Separator());
+        AddFullRow(grid, _allow);
+        AddFullRow(grid, _pinned);
+        grid.Controls.Add(new Label { Text = "Time on screen", AutoSize = true, Anchor = AnchorStyles.Left });
+        grid.Controls.Add(_durationBar);
+        grid.Controls.Add(_duration);
+        AddFullRow(grid, _own);
+        AddFullRow(grid, Separator());
+
+        var layout = new Button { Text = "Change layout...", AutoSize = true };
+        var history = new Button { Text = "History", AutoSize = true };
+        var close = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
+        layout.Click += (_, _) => { Close(); _do.ChangeLayout(); };
+        history.Click += (_, _) => _do.OpenHistory();
+        close.Click += (_, _) => Close();
+        var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
+        buttons.Controls.AddRange([layout, history, close]);
+        AddFullRow(grid, buttons);
+        AddFullRow(grid, new Label
+        {
+            AutoSize = true,
+            ForeColor = SystemColors.GrayText,
+            Text = "Changes are saved at once. \"Change layout\" moves the items on screen\n(it needs the group server, for the sample items).",
+        });
+        Controls.Add(grid);
+        CancelButton = close;
+
+        _allow.CheckedChanged += (_, _) => Save(s => s.AllowItemOverlays = _allow.Checked);
+        _pinned.CheckedChanged += (_, _) => Save(s => s.PinItemsByDefault = _pinned.Checked);
+        _own.CheckedChanged += (_, _) => Save(s => s.ShowMyOwnItems = _own.Checked);
+        _durationBar.ValueChanged += (_, _) =>
+        {
+            _duration.Text = $"{_durationBar.Value} s";
+            Save(s => s.ItemOverlaySeconds = _durationBar.Value);
+        };
+        Fill();
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        Activate();   // opened from a key pressed in game: come to the front with the focus
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        base.OnFormClosed(e);
+        if (_previousForeground != IntPtr.Zero) SetForegroundWindow(_previousForeground);
+    }
+
+    /// <summary>Shows the settings as they are in config.json.</summary>
+    void Fill()
+    {
+        _filling = true;
+        var s = _do.Current();
+        _shareKey.Text = s.ShareHotkey.Length > 0 ? s.ShareHotkey : "not set";
+        _settingsKey.Text = s.SettingsHotkey.Length > 0 ? s.SettingsHotkey : "not set";
+        _allow.Checked = s.AllowItemOverlays;
+        _pinned.Checked = s.PinItemsByDefault;
+        _own.Checked = s.ShowMyOwnItems;
+        _durationBar.Value = Math.Clamp(s.ItemOverlaySeconds, _durationBar.Minimum, _durationBar.Maximum);
+        _duration.Text = $"{_durationBar.Value} s";
+        _filling = false;
+    }
+
+    void Save(Action<Settings> change)
+    {
+        if (!_filling) _do.Change(change);
+    }
+
+    void AddKeyRow(TableLayoutPanel grid, string name, Label key, string which)
+    {
+        var change = new Button { Text = "Change...", AutoSize = true };
+        change.Click += (_, _) =>
+        {
+            if (_do.ChooseKey(which) is not null) Fill();
+        };
+        grid.Controls.Add(new Label { Text = name, AutoSize = true, Anchor = AnchorStyles.Left });
+        grid.Controls.Add(key);
+        grid.Controls.Add(change);
+    }
+
+    static void AddFullRow(TableLayoutPanel grid, Control control)
+    {
+        grid.Controls.Add(control);
+        grid.SetColumnSpan(control, 3);
+    }
+
+    static Label KeyLabel() => new()
+    {
+        AutoSize = true,
+        Anchor = AnchorStyles.Left,
+        Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+        Padding = new Padding(0, 0, 12, 0),
+    };
+
+    static CheckBox Check(string text) => new() { Text = text, AutoSize = true, Anchor = AnchorStyles.Left };
+
+    static Label Separator() => new() { BorderStyle = BorderStyle.Fixed3D, Height = 2, Dock = DockStyle.Fill, Margin = new Padding(0, 6, 0, 6) };
+}

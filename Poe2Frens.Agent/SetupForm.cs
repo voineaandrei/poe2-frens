@@ -54,8 +54,7 @@ sealed class SetupForm : Form
 
     async Task SaveAsync()
     {
-        var url = _server.Text.Trim().TrimEnd('/');
-        if (url.Length > 0 && !url.Contains("://")) url = "http://" + url;
+        var url = Settings.NormalizeServerUrl(_server.Text);
 
         _save.Enabled = false;
         UseWaitCursor = true;

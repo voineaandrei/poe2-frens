@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// The agent's keys: the share key, the settings key (F9), Esc for the settings. It only listens (a low-level keyboard
+/// The agent's keys: the share key and the settings key (F9). It only listens (a low-level keyboard
 /// hook) and normally lets the key through, so a letter like J still types in chat and still does what the game binds to
 /// it. Each key works only when its condition holds (usually: the game is the window in front). One press = one action
 /// (GGG's rules for third-party tools): the share key presses the game's copy keys once (<see cref="ItemCopy"/>), reads
@@ -29,7 +29,6 @@ sealed class KeyHook : IDisposable
     readonly Dictionary<string, Binding> _bindings = [];
     readonly HashSet<Keys> _down = [];  // keys held: one press acts once, auto-repeat is ignored
     IntPtr _hook;
-    Action<string?>? _capture;        // waiting for the player to press a new combination (null = cancelled)
 
     public KeyHook()
     {
@@ -53,10 +52,6 @@ sealed class KeyHook : IDisposable
     /// <summary>The combination listened for under that name ("Ctrl+Shift+S"), or null.</summary>
     public string? Current(string name) => _bindings.TryGetValue(name, out var b) ? Format(b.Keys) : null;
 
-    /// <summary>The next combination the player presses is handed to <paramref name="done"/> instead of doing anything
-    /// (and the game doesn't get it). Esc cancels (null).</summary>
-    public void CaptureNext(Action<string?> done) => _capture = done;
-
     IntPtr OnKey(int code, IntPtr wParam, IntPtr lParam)
     {
         // Keys pressed by a program (our own Ctrl+Alt+C included) don't count: only the player's.
@@ -69,13 +64,6 @@ sealed class KeyHook : IDisposable
             if (message is WmKeyUp or WmSysKeyUp) _down.Remove(vk);
             else if (isDown && _down.Add(vk) && !IsModifier(vk))
             {
-                if (_capture is { } capture)
-                {
-                    _capture = null;
-                    var chosen = vk == Keys.Escape ? null : Format(vk | HeldModifiers());
-                    _ui.Post(_ => capture(chosen), null);
-                    return 1;   // the new key is only being chosen: the game doesn't get it
-                }
                 foreach (var b in _bindings.Values)
                 {
                     if ((b.Keys & Keys.KeyCode) != vk || (b.Keys & Keys.Modifiers) != HeldModifiers() || !b.When()) continue;
@@ -147,9 +135,10 @@ sealed class HotkeyForm : Form
 
     public string? Chosen { get; private set; }
 
-    public HotkeyForm(string current)
+    public HotkeyForm(string current, string what = "share hotkey",
+        string help = "In game, hover an item and press it:\nthe item is copied and shared. Works only while the game is in front.")
     {
-        Text = "PoE2 Frens — share hotkey";
+        Text = $"PoE2 Frens — {what}";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -160,7 +149,7 @@ sealed class HotkeyForm : Form
         _keys.Text = current;
         var hint = new Label
         {
-            Text = "Press the new key or combination. In game, hover an item and press it:\nthe item is copied and shared. Works only while the game is in front.",
+            Text = $"Press the new key or combination. {help}",
             Dock = DockStyle.Top, Height = 44,
         };
         var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };

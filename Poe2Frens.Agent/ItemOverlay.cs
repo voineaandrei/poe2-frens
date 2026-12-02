@@ -5,7 +5,9 @@ using Microsoft.Web.WebView2.Core;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// The window on top of the game that shows shared items, the messages for the sender and the item share settings (F9).
+/// The window on top of the game that shows shared items, the messages for the sender, and the layout mode
+/// (moving the zones). The settings themselves are a window of the agent (<see cref="SettingsForm"/>), so they work
+/// without the server.
 /// It covers the screen the game is on, but Windows cuts it down to the rectangles the page reports (the item, the
 /// messages, the panel): outside them the window doesn't exist, so the game shows and gets the clicks there.
 /// Until the page reports anything, nothing of the window is left.
@@ -24,7 +26,6 @@ sealed class ItemOverlay : Form
     readonly Func<Settings> _settings;
     readonly Action<Action<Settings>> _change;
     readonly KeyHook _keys;
-    readonly Action _openHistory;
     readonly List<string> _pending = [];
     readonly System.Windows.Forms.Timer _releaseTimer = new() { Interval = (int)ReleaseAfter.TotalMilliseconds };
     CoreWebView2Environment? _environment;
@@ -35,16 +36,19 @@ sealed class ItemOverlay : Form
     int _pageNumber;                  // which page is current: one created before a Release is thrown away
     bool _ready;
     IntPtr _previousForeground;
+    bool _layoutMode;                 // the zones are being moved: the overlay keeps the clicks and the focus
 
-    /// <summary>The settings are open on screen (Esc and F9 close them).</summary>
-    public bool PanelOpen { get; private set; }
+    /// <summary>The page couldn't be loaded (the server is down or unreachable): a message for the player.</summary>
+    public event Action<string>? PageFailed;
 
-    public ItemOverlay(Func<Settings> settings, Action<Action<Settings>> change, KeyHook keys, Action openHistory)
+    /// <summary>The layout mode ended (saved or cancelled): the settings window can come back.</summary>
+    public event Action? LayoutDone;
+
+    public ItemOverlay(Func<Settings> settings, Action<Action<Settings>> change, KeyHook keys)
     {
         _settings = settings;
         _change = change;
         _keys = keys;
-        _openHistory = openHistory;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
@@ -77,18 +81,23 @@ sealed class ItemOverlay : Form
 
     public Task ToastAsync(string text, bool warn) => SendAsync(new { type = "toast", text, warn });
 
-    /// <summary>Opens or closes the settings on screen (F9, or the tray menu).</summary>
-    public Task TogglePanelAsync(bool? open = null)
+    /// <summary>"Change layout": the page shows sample items, and the player drags and resizes the zones.</summary>
+    public Task StartLayoutAsync()
     {
-        PanelOpen = open ?? !PanelOpen;
-        if (!PanelOpen) GiveFocusBack();
-        return SendAsync(new { type = "panel", open = PanelOpen }, showIfHidden: PanelOpen);
+        _layoutMode = true;
+        return SendAsync(new { type = "layoutMode" });
+    }
+
+    /// <summary>A setting changed in the settings window: the page uses it at once, if it's open.</summary>
+    public void PushSettings()
+    {
+        if (_ready && _controller is not null) _controller.CoreWebView2.PostWebMessageAsJson(SettingsMessage(_settings()));
     }
 
     /// <summary>Hides everything at once (tray menu), whatever the page shows.</summary>
     public void HideNow()
     {
-        PanelOpen = false;
+        _layoutMode = false;
         Hide();
         SetRegion([]);
         Release();   // the page starts clean next time
@@ -190,8 +199,18 @@ sealed class ItemOverlay : Form
         };
         webView.NavigationCompleted += (_, e) =>
         {
-            if (e.IsSuccess) Log.Info("Item overlay: page loaded.");
-            else Log.Warn($"Item overlay: the page didn't load ({e.WebErrorStatus}, HTTP {e.HttpStatusCode}).");
+            if (e.IsSuccess) { Log.Info("Item overlay: page loaded."); return; }
+            Log.Warn($"Item overlay: the page didn't load ({e.WebErrorStatus}, HTTP {e.HttpStatusCode}).");
+            // Without the page nothing can show, not even the settings. Close everything, or the settings would stay
+            // "open" with nothing on screen and keep swallowing the game's Esc. The next message tries the page again.
+            BeginInvoke(() =>
+            {
+                HideNow();
+                _pending.Clear();
+                PageFailed?.Invoke(e.HttpStatusCode > 0
+                    ? $"The overlay page didn't load from the group server (HTTP {e.HttpStatusCode})."
+                    : "The group server isn't answering, so the overlay and its settings (F9) can't open.");
+            });
         };
         // The browser may take the focus by itself (e.g. when the page loads): give it back unless the player
         // is clicking on the overlay (pin, X, the settings).
@@ -205,8 +224,6 @@ sealed class ItemOverlay : Form
     bool IsOurPage(string? uri) =>
         _pageUri is not null && Uri.TryCreate(uri, UriKind.Absolute, out var actual)
         && Uri.Compare(actual, _pageUri, UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.Unescaped, StringComparison.OrdinalIgnoreCase) == 0;
-
-    void Post(object message) => _controller?.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message));
 
     void OnPageMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -238,21 +255,13 @@ sealed class ItemOverlay : Form
                 GiveFocusBack();
                 break;
             case "empty":
-                if (PanelOpen) break;
+                if (_layoutMode) break;
                 Hide();
                 GiveFocusBack();
                 _releaseTimer.Start();
                 break;
-            case "panel":
-                // Closed from the page (its X or "Done").
-                PanelOpen = root.GetProperty("open").GetBoolean();
-                if (!PanelOpen) GiveFocusBack();
-                break;
-            case "setting":
-                ChangeSetting(root.GetProperty("name").GetString() ?? "", root.GetProperty("value"));
-                break;
             case "opacity":
-                // While moving the slider: shown at once, saved with the layout.
+                // While moving the slider in the layout mode: shown at once, saved with the layout.
                 Opacity = Math.Clamp(root.GetProperty("value").GetDouble(), 0.3, 1);
                 break;
             case "layout":
@@ -262,33 +271,12 @@ sealed class ItemOverlay : Form
                 Opacity = opacity;
                 Log.Info($"Item overlay: layout saved (items {layout.ItemsX:0},{layout.ItemsY:0} x{layout.ItemsScale:0.##}, messages {layout.ToastsX:0},{layout.ToastsY:0} x{layout.ToastsScale:0.##}, opacity {opacity:0.##}).");
                 break;
-            case "captureKey":
-                // "Change" next to a key in the settings: the next combination pressed becomes that key.
-                var which = root.GetProperty("which").GetString() == "settings" ? "settings" : "share";
-                _keys.CaptureNext(chosen =>
-                {
-                    if (chosen is not null)
-                        _change(s => { if (which == "settings") s.SettingsHotkey = chosen; else s.ShareHotkey = chosen; });
-                    Post(new { type = "keyCaptured", which, key = chosen });
-                });
-                break;
-            case "history":
-                _openHistory();
+            case "layoutDone":
+                _layoutMode = false;
+                GiveFocusBack();
+                LayoutDone?.Invoke();
                 break;
         }
-    }
-
-    void ChangeSetting(string name, JsonElement value)
-    {
-        switch (name)
-        {
-            case "allow": _change(s => s.AllowItemOverlays = value.GetBoolean()); break;
-            case "pinned": _change(s => s.PinItemsByDefault = value.GetBoolean()); break;
-            case "own": _change(s => s.ShowMyOwnItems = value.GetBoolean()); break;
-            case "duration": _change(s => s.ItemOverlaySeconds = Math.Clamp(value.GetInt32(), 3, 120)); break;
-            default: Log.Warn($"Item overlay: unknown setting {name}."); return;
-        }
-        Log.Info($"Item overlay: setting {name} = {value}.");
     }
 
     void SetRegion(List<Rectangle> rects)
@@ -303,7 +291,7 @@ sealed class ItemOverlay : Form
     /// <summary>If the overlay has the focus now, gives it back to the game (and says so in the log).</summary>
     void KeepGameFocused(string why)
     {
-        if (GetForegroundWindow() != Handle || PanelOpen) return;
+        if (GetForegroundWindow() != Handle || _layoutMode) return;
         Log.Info($"Item overlay: had the focus ({why}); giving it back.");
         GiveFocusBack();
     }
