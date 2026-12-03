@@ -116,8 +116,11 @@ sealed class Settings
                 var text = File.ReadAllText(AppPaths.ConfigFile);
                 var settings = JsonSerializer.Deserialize<Settings>(text, ReadOptions) ?? new Settings();
                 settings.ServerUrl = NormalizeServerUrl(settings.ServerUrl);
-                // Files written by old versions have no comments: add them once.
-                if (!text.TrimStart().StartsWith("//", StringComparison.Ordinal)) settings.Save();
+                lock (WriteGate) _lastWritten = text;   // the file as it is now isn't "a change" for the watcher
+                // Files written by old versions have no comments, or lack the newer settings: write them once, so every
+                // setting shows up in the file with its explanation (the values read stay as they are).
+                if (!text.TrimStart().StartsWith("//", StringComparison.Ordinal) || Fields.Any(f => !text.Contains($"\"{f.Name}\"", StringComparison.Ordinal)))
+                    settings.Save();
                 return settings;
             }
             catch (Exception ex)
@@ -140,12 +143,48 @@ sealed class Settings
         return trimmed.Length > 0 && !trimmed.Contains("://", StringComparison.Ordinal) ? "http://" + trimmed : trimmed;
     }
 
-    public void Save() => File.WriteAllText(AppPaths.ConfigFile, ToCommentedJson());
+    static readonly object WriteGate = new();
+    static string? _lastWritten;   // what this agent wrote last: the file watcher ignores its own saves
+
+    public void Save()
+    {
+        var text = ToCommentedJson();
+        lock (WriteGate)
+        {
+            File.WriteAllText(AppPaths.ConfigFile, text);
+            _lastWritten = text;
+        }
+    }
+
+    /// <summary>
+    /// The settings after config.json was changed outside the agent (edited by hand). Null if the file is what the agent
+    /// wrote itself, or if it can't be read right now (half-saved, or invalid JSON): then the settings in use stay.
+    /// </summary>
+    public static Settings? TryReload()
+    {
+        string text;
+        try { text = File.ReadAllText(AppPaths.ConfigFile); }
+        catch (IOException) { return null; }   // still being written; the watcher fires again when it's done
+        lock (WriteGate) if (text == _lastWritten) return null;
+        try
+        {
+            var settings = JsonSerializer.Deserialize<Settings>(text, ReadOptions);
+            if (settings is null) return null;
+            settings.ServerUrl = NormalizeServerUrl(settings.ServerUrl);
+            lock (WriteGate) _lastWritten = text;
+            return settings;
+        }
+        catch (JsonException ex)
+        {
+            Log.Warn($"config.json was changed but isn't valid JSON, so the previous settings stay: {ex.Message}");
+            return null;
+        }
+    }
 
     string ToCommentedJson()
     {
         var text = new StringBuilder();
-        text.AppendLine("// PoE2 Frens agent settings. After a change, the agent picks it up at its next check (within 15 seconds).");
+        text.AppendLine("// PoE2 Frens agent settings. The agent watches this file: a change saved here takes effect at once.");
         text.AppendLine("{");
         for (var i = 0; i < Fields.Length; i++)
         {

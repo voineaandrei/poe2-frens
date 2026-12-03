@@ -18,7 +18,8 @@ sealed class SettingsForm : Form
         Action<Action<Settings>> Change,
         Action<bool> PauseKeys,   // true while a new key is being chosen: the current keys mustn't act
         Action ChangeLayout,
-        Action OpenHistory);
+        Action OpenHistory,
+        Func<string?> FoundGameLog);   // the Client.txt found automatically, if any
 
     readonly Actions _do;
     // The key being chosen right here (no second window: it could end up under this always-on-top one).
@@ -27,13 +28,16 @@ sealed class SettingsForm : Form
     readonly Label _shareKey = KeyLabel(), _settingsKey = KeyLabel(), _duration = new() { AutoSize = true, Anchor = AnchorStyles.Left };
     readonly CheckBox _allow = Check("Show friends' items"), _pinned = Check("Keep items until closed"), _own = Check("Show my own shares"),
         _firsts = Check("Show when a friend gets somewhere first"), _gameLog = Check("Send my levels, zones and passives (game log)");
+    readonly Label _logPath = new() { AutoSize = false, Width = 300, Height = 34, Anchor = AnchorStyles.Left, AutoEllipsis = true };
+    readonly Button _logAuto = new() { Text = "Automatic", AutoSize = true };
+    readonly ToolTip _tips = new();
     readonly TrackBar _durationBar = new() { Minimum = 3, Maximum = 60, TickFrequency = 3, SmallChange = 1, LargeChange = 5, Width = 200, AutoSize = false, Height = 30 };
     bool _filling;
 
     public SettingsForm(Actions actions)
     {
         _do = actions;
-        Text = "PoE2 Frens — item share";
+        Text = "PoE2 Frens — settings";
         Icon = AppIcon.Value;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
@@ -62,6 +66,7 @@ sealed class SettingsForm : Form
         AddFullRow(grid, Separator());
         AddFullRow(grid, _firsts);
         AddFullRow(grid, _gameLog);
+        AddGameLogRow(grid);
         AddFullRow(grid, Separator());
 
         var layout = new Button { Text = "Change layout...", AutoSize = true };
@@ -152,6 +157,12 @@ sealed class SettingsForm : Form
         if (_previousForeground != IntPtr.Zero) SetForegroundWindow(_previousForeground);
     }
 
+    /// <summary>config.json was edited by hand while the window is open: show the new values.</summary>
+    public void Reload()
+    {
+        if (_choosing is null) Fill();
+    }
+
     /// <summary>Shows the settings as they are in config.json.</summary>
     void Fill()
     {
@@ -164,9 +175,54 @@ sealed class SettingsForm : Form
         _own.Checked = s.ShowMyOwnItems;
         _firsts.Checked = s.ShowFirsts;
         _gameLog.Checked = s.ReadGameLog;
+        FillGameLog(s);
         _durationBar.Value = Math.Clamp(s.ItemOverlaySeconds, _durationBar.Minimum, _durationBar.Maximum);
         _duration.Text = $"{_durationBar.Value} s";
         _filling = false;
+    }
+
+    // ---------- Where Client.txt is ----------
+
+    void AddGameLogRow(TableLayoutPanel grid)
+    {
+        var browse = new Button { Text = "Browse...", AutoSize = true };
+        browse.Click += (_, _) => BrowseGameLog();
+        _logAuto.Click += (_, _) => { _do.Change(s => s.ClientLogPath = ""); Fill(); };
+        var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty, Anchor = AnchorStyles.Left };
+        buttons.Controls.AddRange([browse, _logAuto]);
+        grid.Controls.Add(new Label { Text = "Client.txt", AutoSize = true, Anchor = AnchorStyles.Left });
+        grid.Controls.Add(_logPath);
+        grid.Controls.Add(buttons);
+    }
+
+    void FillGameLog(Settings s)
+    {
+        string text;
+        if (s.ClientLogPath.Length > 0)
+            text = File.Exists(s.ClientLogPath) ? s.ClientLogPath : $"Not found: {s.ClientLogPath}";
+        else
+            text = _do.FoundGameLog() is { } found ? $"Found automatically: {found}"
+                : "Found automatically once the game runs (or choose it with Browse)";
+        _logPath.Text = text;
+        _logPath.ForeColor = text.StartsWith("Not found") ? Color.Firebrick : SystemColors.ControlText;
+        _tips.SetToolTip(_logPath, text);
+        _logAuto.Enabled = s.ClientLogPath.Length > 0;
+    }
+
+    void BrowseGameLog()
+    {
+        var current = _do.Current().ClientLogPath is { Length: > 0 } set ? set : _do.FoundGameLog();
+        using var dialog = new OpenFileDialog
+        {
+            Title = "The game's Client.txt (in the \"logs\" folder where Path of Exile 2 is installed)",
+            Filter = "Client.txt|Client.txt|Text files (*.txt)|*.txt",
+            FileName = "Client.txt",
+            InitialDirectory = current is not null && Path.GetDirectoryName(current) is { } folder && Directory.Exists(folder) ? folder : "",
+            CheckFileExists = true,
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        _do.Change(s => s.ClientLogPath = dialog.FileName);
+        Fill();
     }
 
     void Save(Action<Settings> change)

@@ -27,7 +27,10 @@ sealed class TrayApp : ApplicationContext
     SettingsForm? _settingsForm;                 // the item share settings, while open
     bool _keysPaused;                            // a new key is being chosen in the settings: the keys don't act
 
+    // Read once at startup and kept in memory; ConfigWatcher reloads it when config.json is edited by hand.
     Settings _settings = Settings.Load();
+    readonly ConfigWatcher _configWatcher;
+    bool _applyingSettings;
     DateTime _lastSyncUtc = DateTime.MinValue;
     DateTime? _syncAfterGameExitUtc;
     bool _gameWasRunning;
@@ -52,7 +55,7 @@ sealed class TrayApp : ApplicationContext
         _autostartItem = new ToolStripMenuItem("Start with Windows") { CheckOnClick = true, Checked = _settings.StartWithWindows };
         _autostartItem.CheckedChanged += (_, _) =>
         {
-            _settings = Settings.Load();
+            if (_applyingSettings) return;
             _settings.StartWithWindows = _autostartItem.Checked;
             _settings.Save();
             Autostart.Apply(_settings.StartWithWindows);
@@ -106,6 +109,7 @@ sealed class TrayApp : ApplicationContext
         _session.LoginCompleted += OnLoginCompleted;
         _timer.Tick += async (_, _) => await OnTickAsync();
         _timer.Start();
+        _configWatcher = new ConfigWatcher(OnConfigFileChanged);
         RegisterKeys();
         _feed.Start();
         _gameLog.Start();
@@ -124,9 +128,26 @@ sealed class TrayApp : ApplicationContext
         _nextUpdateCheckUtc = DateTime.UtcNow;
     }
 
+    /// <summary>config.json was edited by hand: the new settings take effect now.</summary>
+    void OnConfigFileChanged()
+    {
+        if (Settings.TryReload() is not { } fresh) return;
+        _settings = fresh;
+        Log.Info("config.json changed: settings reloaded.");
+        _applyingSettings = true;
+        try
+        {
+            _autostartItem.Checked = _settings.StartWithWindows;
+            Autostart.Apply(_settings.StartWithWindows);
+        }
+        finally { _applyingSettings = false; }
+        RegisterKeys();
+        _overlay.PushSettings();
+        _settingsForm?.Reload();
+    }
+
     bool ShowSetup()
     {
-        _settings = Settings.Load();
         using var form = new SetupForm(_settings);
         var ok = form.ShowDialog() == DialogResult.OK;
         return ok;
@@ -134,8 +155,7 @@ sealed class TrayApp : ApplicationContext
 
     async Task OnTickAsync()
     {
-        _settings = Settings.Load();
-        RegisterKeys();
+        RegisterKeys();   // a key another program held may be free now
         var running = GameWatcher.IsPoe2Running();
         var now = DateTime.UtcNow;
 
@@ -275,7 +295,6 @@ sealed class TrayApp : ApplicationContext
 
     async Task SendLogsAsync()
     {
-        _settings = Settings.Load();
         var problem = await LogUpload.SendAsync(_settings, "from the menu");
         _tray.ShowBalloonTip(4000, "PoE2 Frens", problem ?? "Logs sent to the group server.",
             problem is null ? ToolTipIcon.Info : ToolTipIcon.Warning);
@@ -350,7 +369,6 @@ sealed class TrayApp : ApplicationContext
     /// <summary>The share key: copies the item under the mouse (the game's Ctrl+Alt+C) and sends it.</summary>
     async Task ShareItemAsync()
     {
-        _settings = Settings.Load();
         var text = await ItemCopy.CopyHoveredItemAsync() ?? "";
         if (!ItemShare.LooksLikeItem(text))
         {
@@ -402,7 +420,8 @@ sealed class TrayApp : ApplicationContext
             Change: ChangeSettings,
             PauseKeys: paused => { _keysPaused = paused; RegisterKeys(); },
             ChangeLayout: () => Run(_overlay.StartLayoutAsync),
-            OpenHistory: OpenHistory));
+            OpenHistory: OpenHistory,
+            FoundGameLog: () => _gameLog.FoundPath));
         form.FormClosed += (_, _) => { _settingsForm = null; form.Dispose(); };
         _settingsForm = form;
         form.Show();
@@ -426,7 +445,6 @@ sealed class TrayApp : ApplicationContext
 
     void ChangeSettings(Action<Settings> change)
     {
-        _settings = Settings.Load();
         change(_settings);
         _settings.Save();
         RegisterKeys();   // a key changed in the settings works at once
@@ -456,6 +474,7 @@ sealed class TrayApp : ApplicationContext
     protected override void ExitThreadCore()
     {
         _timer.Stop();
+        _configWatcher.Dispose();
         _feed.Stop();
         _gameLog.Stop();
         _keys.Dispose();

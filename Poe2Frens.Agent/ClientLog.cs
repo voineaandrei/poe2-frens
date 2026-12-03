@@ -46,6 +46,9 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
 
     public void Start() => _loop ??= Task.Run(() => LoopAsync(_stop.Token));
 
+    /// <summary>The Client.txt found automatically (null until found); the settings window shows it.</summary>
+    public string? FoundPath => _path;
+
     public void Stop()
     {
         _stop.Cancel();
