@@ -294,7 +294,6 @@ sealed class TrayApp : ApplicationContext
         try
         {
             var result = await _sync.RunAsync();
-            _lastSyncUtc = DateTime.UtcNow;
             switch (result.Status)
             {
                 case SyncStatus.Ok:
@@ -311,14 +310,21 @@ sealed class TrayApp : ApplicationContext
                     Log.Warn("Character list not found. See debug/discovery.json.");
                     break;
                 default:
-                    _statusItem.Text = $"Eroare: {result.Error}";
+                    _statusItem.Text = $"Error: {result.Error}";
                     Log.Warn($"Sync failed after {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Error}");
                     break;
             }
             UpdateServerStatus(result.ServerProblem);
         }
+        catch (Exception ex)
+        {
+            _statusItem.Text = $"Error: {ex.Message}";
+            Log.Error("Sync failed", ex);
+        }
         finally
         {
+            // A failed sync counts too, so the next alarm waits a full interval instead of retrying at once.
+            _lastSyncUtc = DateTime.UtcNow;
             _session.Release();
             _syncing = false;
             _syncItem.Enabled = true;
