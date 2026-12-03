@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Poe2Frens</AssemblyName>
     <RootNamespace>Poe2Frens.Agent</RootNamespace>
-    <Version>0.3.1</Version>
+    <Version>0.4.0</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <!-- The WebView2 package also brings the WPF variant, which we don't use. -->
     <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
@@ -22,6 +22,10 @@
   <ItemGroup>
     <!-- Also inside the exe as a resource, for the tray and the windows. -->
     <EmbeddedResource Include="app.ico" LogicalName="app.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Poe2Frens.Agent.Tests" />
   </ItemGroup>
 
 </Project>

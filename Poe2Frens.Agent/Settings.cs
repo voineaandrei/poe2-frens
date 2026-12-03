@@ -22,6 +22,9 @@ sealed class Settings
     public string SettingsHotkey { get; set; } = "F9";
     public double OverlayOpacity { get; set; } = 0.9;
     public OverlayLayout Layout { get; set; } = new();
+    public bool ReadGameLog { get; set; } = true;
+    public bool ShowFirsts { get; set; } = true;
+    public string ClientLogPath { get; set; } = "";
 
     /// <summary>
     /// The comments written above each setting in config.json, in file order.
@@ -83,6 +86,16 @@ sealed class Settings
             "Where shared items and messages appear, and how big. Positions are in screen points from the top-left;",
             "-1 = the default place. Easier from the settings (\"Change layout\").",
         ], s => s.Layout),
+        (nameof(ReadGameLog), [
+            "true = the agent follows the game's log (Client.txt) and sends the server your levels, deaths, zones and passive",
+            "points: the site shows your passive tree and who got where first. Chat and other players never leave the PC.",
+        ], s => s.ReadGameLog),
+        (nameof(ShowFirsts), [
+            "true = when a friend is the first to reach a level or a zone, it shows up on your screen (with AllowItemOverlays on).",
+        ], s => s.ShowFirsts),
+        (nameof(ClientLogPath), [
+            "Where the game's Client.txt is. Empty = the agent finds it (next to the running game, or in Steam's folders).",
+        ], s => s.ClientLogPath),
     ];
 
     // Non-ASCII characters and quotes stay readable in the file (it's local only, never in a web page).

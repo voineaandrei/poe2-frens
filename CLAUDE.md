@@ -9,7 +9,6 @@ this one, in `../server`.
 - **Never in the repo:** real IPs (including 100.x Tailscale ones), tailnet or device names, tokens, cookies,
   emails, local paths containing the user's name, PoE accounts. In docs and comments use generic examples (`100.x.y.z`).
 - **Before every commit and push:** check the diff for the data above. Commit and push only when the user asks.
-- **No images or other GGG assets** (e.g. the equipment panel) in this repo; they live only in the private server repo.
 - The PoE session (`Authorization: Bearer`, `__POESESSION`) stays on the user's PC. It is never sent to the server
   and never appears in the log (see `Log.cs`, `Redact`).
 
@@ -19,14 +18,16 @@ this one, in `../server`.
   the characters and their equipment, using the user's session. They don't return passives or skills.
 - The official OAuth API isn't accepting new applications right now. The internal endpoints are undocumented, so we
   query them rarely.
-- GGG's rules for apps: nothing interacts with the game or its files; overlays and reading the screen, clipboard or
-  logs happen only on a manual key press.
+- The game's `Client.txt` (`ClientLog.cs`) gives levels, deaths, zones and passives. Only parsed events leave the PC:
+  never chat (lines whose text starts with `@ # $ & %`), other players' names or server addresses. A level-up or death
+  counts only for the account's own characters (state.json, or named by `Character X has ... build`).
 
 ## Build and run
 
 ```powershell
 cd Poe2Frens.Agent; dotnet build
 .\publish.ps1        # the zip for Releases
+dotnet test Poe2Frens.Agent.Tests --artifacts-path <temp folder>   # the temp folder: the running agent locks bin\Debug
 ```
 
 The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (config.json, logs, snapshots).

@@ -1,0 +1,463 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Poe2Frens.Agent;
+
+/// <summary>
+/// One thing from the game log that the server keeps. Type: "level" (Value = the level, Extra = the class),
+/// "death" (Value = the area code, Extra = the area name), "zone" (Value = the area code, Extra = its name,
+/// Number = the area level), "passive" (Value = the passive id, Extra = its name, Number = 1 allocated, 0 removed).
+/// At is UTC.
+/// </summary>
+sealed record LogEvent(string Character, string Type, string At, string Value, string? Extra, int Number);
+
+/// <summary>
+/// Follows the game's Client.txt and sends the server what matters: levels, deaths, zones entered and passive points.
+/// The first time it reads the whole file (the history); after that, only the new lines. It remembers how far it got
+/// (clientlog.json), and moves on only once the server has the events.
+/// Only these parsed events leave the PC: never chat lines, other players' names or server addresses.
+/// </summary>
+sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> unknownCharacters)
+{
+    const int ChunkBytes = 4 * 1024 * 1024;
+    const int BatchSize = 500;
+    static readonly TimeSpan Idle = TimeSpan.FromSeconds(2);
+    static readonly TimeSpan FindAgain = TimeSpan.FromMinutes(1);
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
+    static string StateFile => Path.Combine(AppPaths.Root, "clientlog.json");
+
+    readonly CancellationTokenSource _stop = new();
+    Task? _loop;
+    string? _path;
+    DateTime _nextFindUtc;
+    bool _announcedPath;
+
+    public void Start() => _loop ??= Task.Run(() => LoopAsync(_stop.Token));
+
+    public void Stop()
+    {
+        _stop.Cancel();
+        try { _loop?.Wait(TimeSpan.FromSeconds(3)); } catch { /* stopping */ }
+    }
+
+    async Task LoopAsync(CancellationToken stop)
+    {
+        var state = LoadState();
+        var parser = new ClientLogParser(state.Parser);
+        var outbox = new List<LogEvent>();
+        long readUpTo = state.Offset;     // where the parsed lines end; saved once the server has their events
+        var wasEnabled = false;
+
+        while (!stop.IsCancellationRequested)
+        {
+            var moreToRead = false;
+            try
+            {
+                var s = settings();
+                if (!s.ReadGameLog || string.IsNullOrWhiteSpace(s.ServerUrl))
+                {
+                    if (wasEnabled) Log.Info("Game log: off.");
+                    wasEnabled = false;
+                    await Task.Delay(Idle * 5, stop);
+                    continue;
+                }
+                wasEnabled = true;
+
+                // Whatever the server doesn't have yet goes first.
+                if (outbox.Count > 0)
+                {
+                    if (!await SendAsync(s, outbox, stop)) { await Task.Delay(TimeSpan.FromSeconds(30), stop); continue; }
+                    outbox.Clear();
+                    state.Offset = readUpTo;
+                    state.Parser = parser.State.Clone();
+                    SaveState(state);
+                }
+
+                var path = FindPath(s);
+                if (path is null) { await Task.Delay(Idle * 5, stop); continue; }
+                if (!string.Equals(path, state.Path, StringComparison.OrdinalIgnoreCase))
+                {
+                    Log.Info($"Game log: reading {(state.Path is null ? "the whole history" : "a new file")}.");
+                    state = new ClientLogState { Path = path, Parser = state.Parser };
+                    readUpTo = 0;
+                }
+
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var head = FirstLine(file);
+                if (file.Length < readUpTo || (state.FirstLine is not null && head != state.FirstLine))
+                {
+                    Log.Info("Game log: the file was cleared or replaced; reading it from the start.");
+                    readUpTo = 0;   // events already sent are ignored by the server (same character, type, time, value)
+                }
+                state.FirstLine = head;
+
+                if (file.Length > readUpTo)
+                {
+                    var (lines, end) = ReadLines(file, readUpTo);
+                    moreToRead = end < file.Length && end > readUpTo;
+                    foreach (var line in lines)
+                        outbox.AddRange(parser.Feed(line, CharacterSync.KnownNames));
+                    readUpTo = end;
+                }
+                if (!moreToRead) outbox.AddRange(parser.FlushQuiet(DateTime.UtcNow));
+
+                if (outbox.Count == 0 && readUpTo != state.Offset)
+                {
+                    state.Offset = readUpTo;
+                    state.Parser = parser.State.Clone();
+                    SaveState(state);
+                }
+                // Sent at the next turn, straight away.
+                if (outbox.Count > 0) continue;
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn($"Game log: can't read it ({ex.Message}).");
+                _path = null;
+                await Task.Delay(FindAgain, stop).ContinueWith(_ => { });
+                continue;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("Game log failed", ex);
+                await Task.Delay(FindAgain, stop).ContinueWith(_ => { });
+                continue;
+            }
+
+            if (!moreToRead) await Task.Delay(Idle, stop).ContinueWith(_ => { });
+        }
+    }
+
+    /// <summary>Sends the events in batches; true once the server has all of them.</summary>
+    async Task<bool> SendAsync(Settings s, List<LogEvent> events, CancellationToken stop)
+    {
+        var unknown = new HashSet<string>();
+        var newest = "";
+        for (var i = 0; i < events.Count; i += BatchSize)
+        {
+            var batch = events.GetRange(i, Math.Min(BatchSize, events.Count - i));
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, s.ServerUrl.TrimEnd('/') + "/api/log-events")
+                {
+                    Content = JsonContent.Create(new { events = batch }, options: JsonSerializerOptions.Web),
+                };
+                if (!string.IsNullOrWhiteSpace(s.ApiToken))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", s.ApiToken);
+                using var response = await Http.SendAsync(request, stop);
+                if (!response.IsSuccessStatusCode)
+                {
+                    Log.Warn($"Game log: the server refused {batch.Count} events (HTTP {(int)response.StatusCode}).");
+                    return false;
+                }
+                var answer = JsonNode.Parse(await response.Content.ReadAsStringAsync(stop));
+                foreach (var name in answer?["unknownCharacters"]?.AsArray() ?? [])
+                    if (name?.GetValue<string>() is { } n) unknown.Add(n);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException && !stop.IsCancellationRequested)
+            {
+                Log.Warn($"Game log: can't reach the server ({ex.Message}).");
+                return false;
+            }
+            var last = batch[^1].At;
+            if (string.CompareOrdinal(last, newest) > 0) newest = last;
+        }
+        if (events.Count >= BatchSize) Log.Info($"Game log: sent {events.Count} events (up to {newest}).");
+
+        // A character the server hasn't seen yet, played right now: a sync brings it (its league decides the firsts).
+        if (unknown.Count > 0 && DateTimeOffset.TryParse(newest, out var at) && DateTimeOffset.UtcNow - at < TimeSpan.FromMinutes(10))
+            unknownCharacters([.. unknown]);
+        return true;
+    }
+
+    /// <summary>Complete lines from the offset on (at most a chunk), and where they end.</summary>
+    static (List<string> Lines, long End) ReadLines(FileStream file, long offset)
+    {
+        var length = (int)Math.Min(ChunkBytes, file.Length - offset);
+        var buffer = new byte[length];
+        file.Position = offset;
+        var read = 0;
+        while (read < length)
+        {
+            var n = file.Read(buffer, read, length - read);
+            if (n == 0) break;
+            read += n;
+        }
+        var lastNewline = Array.LastIndexOf(buffer, (byte)'\n', Math.Max(read - 1, 0));
+        if (read == 0 || lastNewline < 0) return ([], offset);   // the line being written isn't complete yet
+
+        var text = Encoding.UTF8.GetString(buffer, 0, lastNewline + 1);
+        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Length > 0).ToList();
+        return (lines, offset + lastNewline + 1);
+    }
+
+    static string FirstLine(FileStream file)
+    {
+        var buffer = new byte[200];
+        file.Position = 0;
+        var n = file.Read(buffer, 0, buffer.Length);
+        var text = Encoding.UTF8.GetString(buffer, 0, n);
+        var end = text.IndexOf('\n');
+        return end < 0 ? text : text[..end].TrimEnd('\r');
+    }
+
+    // ---------- Finding Client.txt ----------
+
+    string? FindPath(Settings s)
+    {
+        if (s.ClientLogPath.Length > 0) return File.Exists(s.ClientLogPath) ? s.ClientLogPath : null;
+        if (_path is not null && File.Exists(_path)) return _path;
+        if (DateTime.UtcNow < _nextFindUtc) return null;
+        _nextFindUtc = DateTime.UtcNow + FindAgain;
+
+        _path = Candidates().FirstOrDefault(File.Exists);
+        if (_path is not null) Log.Info($"Game log found: {_path}");
+        else if (!_announcedPath) Log.Info("Game log: Client.txt not found yet (it's found once the game runs).");
+        _announcedPath = true;
+        return _path;
+    }
+
+    /// <summary>Next to the running game first, then the usual Steam, standalone and Epic folders.</summary>
+    static IEnumerable<string> Candidates()
+    {
+        foreach (var dir in GameWatcher.Poe2Folders())
+            yield return Path.Combine(dir, "logs", "Client.txt");
+        foreach (var library in SteamLibraries())
+            yield return Path.Combine(library, "steamapps", "common", "Path of Exile 2", "logs", "Client.txt");
+        foreach (var root in new[] { Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.ProgramFiles })
+        {
+            var programs = Environment.GetFolderPath(root);
+            yield return Path.Combine(programs, "Grinding Gear Games", "Path of Exile 2", "logs", "Client.txt");
+            yield return Path.Combine(programs, "Epic Games", "PathOfExile2", "logs", "Client.txt");
+        }
+    }
+
+    static IEnumerable<string> SteamLibraries()
+    {
+        var steam = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string;
+        if (string.IsNullOrWhiteSpace(steam)) yield break;
+        steam = steam.Replace('/', '\\');
+        yield return steam;
+        var vdf = Path.Combine(steam, "steamapps", "libraryfolders.vdf");
+        string text;
+        try { text = File.Exists(vdf) ? File.ReadAllText(vdf) : ""; }
+        catch (IOException) { yield break; }
+        foreach (Match m in Regex.Matches(text, "\"path\"\\s+\"([^\"]+)\""))
+            yield return m.Groups[1].Value.Replace(@"\\", @"\");
+    }
+
+    // ---------- Where it got ----------
+
+    static ClientLogState LoadState()
+    {
+        try
+        {
+            if (File.Exists(StateFile))
+                return JsonSerializer.Deserialize<ClientLogState>(File.ReadAllText(StateFile)) ?? new();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException)
+        {
+            Log.Warn($"Game log: invalid clientlog.json, reading again from the start ({ex.Message}).");
+        }
+        return new();
+    }
+
+    static void SaveState(ClientLogState state)
+    {
+        var temp = StateFile + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(temp, StateFile, overwrite: true);
+    }
+}
+
+/// <summary>How far the game log was read: the file, the byte after the last line the server has, and the parser's memory.</summary>
+sealed class ClientLogState
+{
+    public string? Path { get; set; }
+    /// <summary>The file's first line: when it changes, the file was replaced (the game or the user cleared it).</summary>
+    public string? FirstLine { get; set; }
+    public long Offset { get; set; }
+    public ParserState Parser { get; set; } = new();
+}
+
+/// <summary>What the parser remembers between lines (and between runs of the agent).</summary>
+sealed class ParserState
+{
+    /// <summary>The character being played, when the log has said it.</summary>
+    public string? Current { get; set; }
+    /// <summary>Own characters named by the log ("Character X has ... build"): their level-ups and deaths count.</summary>
+    public List<string> OwnNames { get; set; } = [];
+    /// <summary>The area being generated, not yet sent: its name and its character come a few lines later.</summary>
+    public PendingZone? Zone { get; set; }
+    /// <summary>The last area entered (for deaths).</summary>
+    public string? AreaCode { get; set; }
+    public string? AreaName { get; set; }
+    /// <summary>Events seen while the character wasn't known yet (after logging in, in a hideout): they get the next one named.</summary>
+    public List<LogEvent> Waiting { get; set; } = [];
+
+    public ParserState Clone() => JsonSerializer.Deserialize<ParserState>(JsonSerializer.Serialize(this))!;
+}
+
+sealed class PendingZone
+{
+    public string Code { get; set; } = "";
+    public int Level { get; set; }
+    public string? Name { get; set; }
+    public string At { get; set; } = "";
+    public string? Character { get; set; }
+}
+
+/// <summary>
+/// Turns Client.txt lines into <see cref="LogEvent"/>s. Lines look like
+/// <c>2026/06/17 17:46:38 29423750 2caa233f [DEBUG Client 29312] Generating level 81 area "Abyss_Depths1" with seed 1</c>.
+/// The character playing is named a few lines after an area is generated (not in towns and hideouts) and by its
+/// level-ups; between logging in and the first of those, events wait.
+/// </summary>
+sealed partial class ClientLogParser(ParserState state)
+{
+    const int MaxWaiting = 2000;
+    public ParserState State { get; } = state;
+    HashSet<string>? _own;
+
+    [GeneratedRegex(@"^: (\S+) \(([^)]+)\) is now level (\d+)$")] private static partial Regex LevelUp();
+    [GeneratedRegex(@"^: (\S+) has been slain\.$")] private static partial Regex Death();
+    [GeneratedRegex("^Generating level (\\d+) area \"([^\"]+)\"")] private static partial Regex Generating();
+    [GeneratedRegex(@"^\[SCENE\] Set Source \[(.+)\]$")] private static partial Regex Scene();
+    [GeneratedRegex(@"^Character (\S+) has .*build of path")] private static partial Regex Playing();
+    [GeneratedRegex(@"^Successfully (allocated|unallocated) passive skill id: ([^,]+), name: (.*)$")] private static partial Regex Passive();
+    [GeneratedRegex(@"^(Async connecting to |Abnormal disconnect)")] private static partial Regex LoggedOut();
+
+    /// <summary>The events one line completes (often none).</summary>
+    public List<LogEvent> Feed(string line, Func<IEnumerable<string>> knownNames)
+    {
+        var events = new List<LogEvent>();
+        if (line.Length < 20 || !TryTime(line, out var at)) return events;
+        var close = line.IndexOf("] ", 20, StringComparison.Ordinal);
+        if (close < 0) return events;
+        var body = line[(close + 2)..];
+        if (body.Length == 0 || body[0] is '@' or '#' or '$' or '&' or '%') return events;   // chat: never
+
+        Match m;
+        if ((m = Generating().Match(body)).Success)
+        {
+            CloseZone(events);
+            State.Zone = new PendingZone { Code = m.Groups[2].Value, Level = int.Parse(m.Groups[1].Value), At = at };
+            State.AreaCode = State.Zone.Code;
+            State.AreaName = null;
+        }
+        else if ((m = Scene().Match(body)).Success)
+        {
+            var name = m.Groups[1].Value;
+            if (name is "(null)" or "(unknown)") return events;
+            State.AreaName = name;
+            if (State.Zone is { Name: null } zone)
+            {
+                zone.Name = name;
+                if (zone.Character is not null) CloseZone(events);
+            }
+        }
+        else if ((m = Playing().Match(body)).Success)
+        {
+            var name = m.Groups[1].Value;
+            if (!State.OwnNames.Contains(name)) { State.OwnNames.Add(name); _own?.Add(name); }
+            Identify(name, events);
+            if (State.Zone is { } zone)
+            {
+                zone.Character = name;
+                if (zone.Name is not null) CloseZone(events);
+            }
+        }
+        else if ((m = LevelUp().Match(body)).Success)
+        {
+            var name = m.Groups[1].Value;
+            if (!IsOwn(name, knownNames)) return events;
+            Identify(name, events);
+            events.Add(new LogEvent(name, "level", at, m.Groups[3].Value, m.Groups[2].Value, int.Parse(m.Groups[3].Value)));
+        }
+        else if ((m = Death().Match(body)).Success)
+        {
+            var name = m.Groups[1].Value;
+            if (!IsOwn(name, knownNames)) return events;
+            Identify(name, events);
+            events.Add(new LogEvent(name, "death", at, State.AreaCode ?? "", State.AreaName, 0));
+        }
+        else if ((m = Passive().Match(body)).Success)
+        {
+            var id = m.Groups[2].Value;
+            if (id.StartsWith("Atlas", StringComparison.Ordinal) || id.StartsWith("Brequel", StringComparison.Ordinal)) return events;
+            Add(events, new LogEvent("", "passive", at, id, m.Groups[3].Value, m.Groups[1].Value == "allocated" ? 1 : 0));
+        }
+        else if (LoggedOut().IsMatch(body))
+        {
+            // Back at the login: the next character may be another one.
+            CloseZone(events);
+            State.Current = null;
+            State.Waiting.Clear();
+        }
+        return events;
+    }
+
+    /// <summary>When the game is quiet: the area entered a while ago is sent with the character playing (towns and
+    /// hideouts never name it), so a first in a town shows up without waiting for the next area.</summary>
+    public List<LogEvent> FlushQuiet(DateTime nowUtc)
+    {
+        var events = new List<LogEvent>();
+        if (State.Zone is { } zone && State.Current is not null
+            && DateTime.TryParse(zone.At, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at)
+            && nowUtc - at > TimeSpan.FromSeconds(20))
+            CloseZone(events);
+        return events;
+    }
+
+    bool IsOwn(string name, Func<IEnumerable<string>> knownNames)
+    {
+        if (_own is null || !_own.Contains(name))
+        {
+            _own = [.. State.OwnNames, .. knownNames()];
+            foreach (var n in _own) if (!State.OwnNames.Contains(n)) State.OwnNames.Add(n);
+        }
+        return _own.Contains(name);
+    }
+
+    /// <summary>The log named the character playing: the events that waited for it are its.</summary>
+    void Identify(string name, List<LogEvent> events)
+    {
+        State.Current = name;
+        if (State.Waiting.Count == 0) return;
+        events.AddRange(State.Waiting.Select(e => e with { Character = name }));
+        State.Waiting.Clear();
+    }
+
+    void Add(List<LogEvent> events, LogEvent e)
+    {
+        if (State.Current is { } current) events.Add(e with { Character = current });
+        else if (State.Waiting.Count < MaxWaiting) State.Waiting.Add(e);
+    }
+
+    /// <summary>Sends the pending area with the character the log named for it, or else the one playing.</summary>
+    void CloseZone(List<LogEvent> events)
+    {
+        if (State.Zone is not { } zone) return;
+        State.Zone = null;
+        var e = new LogEvent("", "zone", zone.At, zone.Code, zone.Name, zone.Level);
+        if (zone.Character is { } name) events.Add(e with { Character = name });
+        else Add(events, e);
+    }
+
+    /// <summary>The line's local time ("2026/06/17 17:46:38"), as UTC.</summary>
+    static bool TryTime(string line, out string at)
+    {
+        at = "";
+        if (!DateTime.TryParseExact(line.AsSpan(0, 19), "yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var local))
+            return false;
+        at = local.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        return true;
+    }
+}

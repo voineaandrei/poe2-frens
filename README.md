@@ -5,6 +5,8 @@ A Windows tray app that keeps your Path of Exile 2 characters up to date on your
 - It logs in to pathofexile2.com in its own window (WebView2). The session and cookies stay only on your PC.
 - It reads your characters and their equipment while you play (every 10 minutes) and once after you close the game.
 - It sends only what changed to the group server, over the private Tailscale network.
+- It follows the game's log (`Client.txt`) for your levels, deaths, zones and passive points: the site draws your
+  passive tree and shows who got where first. See [Game log](#game-log).
 
 ## Install
 
@@ -17,6 +19,21 @@ That's it. The agent finds the server through Tailscale by itself, and the serve
 It starts with Windows (you can turn that off from the tray menu).
 
 The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (settings, logs, local snapshots).
+
+## Game log
+
+The game writes `logs\Client.txt` next to its exe. The agent finds it by itself (next to the running game, in Steam's
+libraries, or in the usual standalone and Epic folders); set `ClientLogPath` in `config.json` if yours is elsewhere.
+
+- The first time, it reads the whole file (your history); after that, only the new lines, every 2 seconds.
+  It remembers how far it got in `clientlog.json`, and moves on only once the server has the events.
+- It reads the lines on your PC and sends only these, already parsed: a level reached (with the class), a death
+  (with the zone), a zone entered (code, name, area level) and a passive allocated or removed (id and name).
+- **Never sent:** chat and whispers, other players (their names, their level-ups and deaths), server addresses,
+  or any raw line.
+- When a friend is the first of the group to reach a level or a zone in a league, it pops up on your screen
+  (with the item overlay). Both are settings (the settings key, F9): "Show when a friend gets somewhere first" and
+  "Send my levels, zones and passives (game log)".
 
 ## Logs
 
@@ -40,6 +57,14 @@ downloads it, checks the file's SHA-256 against the one GitHub publishes, and re
 ```
 
 The output is `publish\Poe2Frens-<version>-win-x64.zip`. The version is set in `Poe2Frens.Agent/Poe2Frens.Agent.csproj`.
+
+Tests (the game log parser):
+
+```powershell
+dotnet test Poe2Frens.Agent.Tests
+```
+
+While the agent is running from `bin\Debug`, add `--artifacts-path <temp folder>` so the build doesn't touch its exe.
 
 ## Releasing a new version
 

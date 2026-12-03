@@ -314,6 +314,10 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
         }
     }
 
+    /// <summary>The names of the account's characters seen at the last syncs (the game log only names them).</summary>
+    public static IEnumerable<string> KnownNames() =>
+        LoadState().Values.Select(c => c.Name).Where(n => n.Length > 0);
+
     static Dictionary<string, CharacterState> LoadState()
     {
         try

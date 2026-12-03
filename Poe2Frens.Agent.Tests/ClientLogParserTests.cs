@@ -1,0 +1,203 @@
+using System.Globalization;
+using Poe2Frens.Agent;
+
+namespace Poe2Frens.Agent.Tests;
+
+/// <summary>
+/// The game log parser (ClientLog.cs): what it sends and, above all, what it must never send.
+/// Lines are shaped like the real Client.txt; the names are made up.
+/// </summary>
+public class ClientLogParserTests
+{
+    const string Me = "Mira_Storm";
+    const string Alt = "Mira_Alt";
+    static readonly DateTime Start = new(2026, 6, 17, 17, 46, 0, DateTimeKind.Local);
+
+    readonly ClientLogParser _parser = new(new ParserState());
+    readonly List<LogEvent> _events = [];
+    int _second;
+
+    /// <summary>One line, one second after the previous one.</summary>
+    void Feed(string body, string level = "INFO")
+    {
+        var time = Start.AddSeconds(_second++).ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
+        _events.AddRange(_parser.Feed($"{time} 29423750 2caa233f [{level} Client 29312] {body}", () => [Me, Alt]));
+    }
+
+    static string Utc(int second) =>
+        Start.AddSeconds(second).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    void EnterZone(string code, int level, string? name, string? character)
+    {
+        Feed($"Generating level {level} area \"{code}\" with seed 12345", "DEBUG");
+        Feed("[SCENE] Set Source [(null)]");
+        if (name is not null) Feed($"[SCENE] Set Source [{name}]");
+        if (character is not null) Feed($"Character {character} has unknown build of path: None");
+    }
+
+    [Fact]
+    public void LevelUpOfOwnCharacter_IsSentWithClassAndUtcTime()
+    {
+        Feed($": {Me} (Sorceress) is now level 12");
+
+        var e = Assert.Single(_events);
+        Assert.Equal(new LogEvent(Me, "level", Utc(0), "12", "Sorceress", 12), e);
+    }
+
+    [Fact]
+    public void OtherPlayers_AreNeverSent()
+    {
+        Feed(": Stranger (Monk) is now level 50");
+        Feed(": Stranger has been slain.");
+        Feed("Stranger has joined the area.");
+
+        Assert.Empty(_events);
+    }
+
+    [Theory]
+    [InlineData("#Stranger: : Mira_Storm (Sorceress) is now level 99")]
+    [InlineData("@From Stranger: Mira_Storm has been slain.")]
+    [InlineData("$Stranger: Successfully allocated passive skill id: spells18, name: Spell Damage")]
+    [InlineData("&Guildie: Character Mira_Storm has unknown build of path: None")]
+    [InlineData("%Party: hi")]
+    public void ChatLines_NeverProduceEvents(string chat)
+    {
+        Feed($"Character {Me} has unknown build of path: None");
+        Feed(chat);
+
+        Assert.Empty(_events);
+        Assert.Equal(Me, _parser.State.Current);
+    }
+
+    [Fact]
+    public void Zone_GetsItsNameLevelAndCharacter()
+    {
+        EnterZone("MapVaalCity", 80, "Vaal City", Me);
+
+        var e = Assert.Single(_events);
+        Assert.Equal(new LogEvent(Me, "zone", Utc(0), "MapVaalCity", "Vaal City", 80), e);
+    }
+
+    [Fact]
+    public void Zone_WaitsForItsNameWhenTheCharacterComesFirst()
+    {
+        Feed("Generating level 81 area \"Abyss_Depths1\" with seed 1", "DEBUG");
+        Feed($"Character {Me} has unknown build of path: None");
+        Assert.Empty(_events);
+
+        Feed("[SCENE] Set Source [Abyssal Depths]");
+        Assert.Equal("Abyssal Depths", Assert.Single(_events).Extra);
+    }
+
+    [Fact]
+    public void TownWithoutCharacterLine_IsSentAtTheNextAreaWithTheCurrentCharacter()
+    {
+        EnterZone("G1_4", 4, "The Grelwood", Me);
+        _events.Clear();
+
+        EnterZone("G1_town", 15, "Clearfell Encampment", null);
+        Assert.Empty(_events);
+
+        EnterZone("G1_5", 5, "The Red Vale", Me);
+        Assert.Equal(["G1_town", "G1_5"], _events.Select(e => e.Value));
+        Assert.All(_events, e => Assert.Equal(Me, e.Character));
+    }
+
+    [Fact]
+    public void QuietTown_IsSentAfterTwentySeconds()
+    {
+        EnterZone("G1_4", 4, "The Grelwood", Me);
+        _events.Clear();
+        EnterZone("G1_town", 15, "Clearfell Encampment", null);
+        var entered = Start.AddSeconds(_second - 3).ToUniversalTime();
+
+        Assert.Empty(_parser.FlushQuiet(entered.AddSeconds(10)));
+        var e = Assert.Single(_parser.FlushQuiet(entered.AddSeconds(25)));
+        Assert.Equal(("G1_town", Me), (e.Value, e.Character));
+    }
+
+    [Fact]
+    public void AfterLogin_EventsWaitForTheCharacterToBeNamed()
+    {
+        EnterZone("G1_4", 4, "The Grelwood", Alt);
+        Feed("Async connecting to login.example.com:6112");
+        _events.Clear();
+
+        // Logged in on another character: the hideout never names it.
+        EnterZone("HideoutCanal", 65, "Canal Hideout", null);
+        Feed("Successfully allocated passive skill id: projectiles15, name: Projectile Damage");
+        Assert.Empty(_events);
+
+        EnterZone("MapLostTowers", 79, "Lost Towers", Me);
+        Assert.Equal(["HideoutCanal", "MapLostTowers", "projectiles15"], _events.Select(e => e.Value).Order());
+        Assert.All(_events, e => Assert.Equal(Me, e.Character));
+    }
+
+    [Fact]
+    public void ADisconnect_DropsTheEventsThatWereWaiting()
+    {
+        Feed("Async connecting to login.example.com:6112");
+        Feed("Successfully allocated passive skill id: spells18, name: Spell Damage");
+        Feed("Abnormal disconnect: An unexpected disconnection occurred.");
+        Feed($": {Me} (Sorceress) is now level 30");
+
+        Assert.Equal("level", Assert.Single(_events).Type);
+    }
+
+    [Fact]
+    public void Passives_AllocatedAndRemoved_AtlasSkipped()
+    {
+        Feed($"Character {Me} has unknown build of path: None");
+        Feed("Successfully allocated passive skill id: spells18, name: Spell Damage");
+        Feed("Successfully unallocated passive skill id: spells18, name: Spell Damage");
+        Feed("Successfully allocated passive skill id: AtlasDeliriumNotable10, name: Dream Nightmares");
+        Feed("Successfully allocated passive skill id: BrequelFruit3, name: Something");
+
+        Assert.Equal([("spells18", 1), ("spells18", 0)], _events.Select(e => (e.Value, e.Number)));
+    }
+
+    [Fact]
+    public void Death_CarriesTheZone()
+    {
+        EnterZone("G1_8", 8, "Mausoleum of the Praetor", Me);
+        _events.Clear();
+        Feed($": {Me} has been slain.");
+
+        var e = Assert.Single(_events);
+        Assert.Equal(("death", "G1_8", "Mausoleum of the Praetor"), (e.Type, e.Value, e.Extra));
+    }
+
+    [Fact]
+    public void ACharacterNamedByTheLog_CountsAsOwnEvenIfNotSyncedYet()
+    {
+        Feed("Character Brand_New has unknown build of path: None");
+        Feed(": Brand_New (Monk) is now level 2");
+
+        Assert.Equal("Brand_New", Assert.Single(_events).Character);
+        Assert.Contains("Brand_New", _parser.State.OwnNames);
+    }
+
+    [Fact]
+    public void State_SurvivesARestartInTheMiddleOfAZone()
+    {
+        Feed("Generating level 81 area \"MapAugury\" with seed 1", "DEBUG");
+        var saved = _parser.State.Clone();
+
+        var restarted = new ClientLogParser(saved);
+        var line = Start.AddSeconds(5).ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
+        restarted.Feed($"{line} 1 a [INFO Client 1] [SCENE] Set Source [Augury]", () => []);
+        var events = restarted.Feed($"{line} 1 a [INFO Client 1] Character {Me} has unknown build of path: None", () => []);
+
+        Assert.Equal(("MapAugury", "Augury", Me), (events[0].Value, events[0].Extra, events[0].Character));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not a log line at all")]
+    [InlineData("2026/13/45 99:99:99 1 a [INFO Client 1] : Mira_Storm (Sorceress) is now level 3")]
+    [InlineData("2026/06/17 17:46:38 no closing bracket")]
+    public void BrokenLines_AreIgnored(string line)
+    {
+        Assert.Empty(_parser.Feed(line, () => [Me]));
+    }
+}

@@ -32,6 +32,29 @@ static class GameWatcher
         return false;
     }
 
+    /// <summary>The folders PoE2 runs from right now (where its logs folder is).</summary>
+    public static List<string> Poe2Folders()
+    {
+        var result = new List<string>();
+        foreach (var name in ProcessNames)
+        {
+            foreach (var process in Process.GetProcessesByName(name))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if (process.MainModule?.FileName is { } path && path.Contains("Path of Exile 2", StringComparison.OrdinalIgnoreCase)
+                            && Path.GetDirectoryName(path) is { } dir)
+                            result.Add(dir);
+                    }
+                    catch { /* no access to the module */ }
+                }
+            }
+        }
+        return result;
+    }
+
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 

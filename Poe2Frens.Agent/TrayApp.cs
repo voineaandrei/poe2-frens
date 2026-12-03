@@ -16,8 +16,12 @@ sealed class TrayApp : ApplicationContext
     readonly System.Windows.Forms.Timer _timer = new() { Interval = 15_000 };
     readonly ItemOverlay _overlay;
     readonly ItemFeed _feed;
+    readonly ClientLog _gameLog;
+    readonly SynchronizationContext _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+    DateTime _lastNewCharacterSyncUtc = DateTime.MinValue;
     readonly KeyHook _keys = new();
     readonly Icon _trayIcon = AppIcon.Sized(SystemInformation.SmallIconSize.Width);
+    readonly Icon _trayWarningIcon = AppIcon.WithWarning(SystemInformation.SmallIconSize.Width);
     readonly ToolStripMenuItem _panelItem;
     readonly HashSet<string> _failedKeys = [];   // combinations that can't be used, so we warn only once
     SettingsForm? _settingsForm;                 // the item share settings, while open
@@ -61,6 +65,7 @@ sealed class TrayApp : ApplicationContext
         _overlay = new ItemOverlay(() => _settings, ChangeSettings, _keys);
         _overlay.LayoutDone += () => ToggleSettings(open: true);   // back to the settings the layout was opened from
         _feed = new ItemFeed(() => _settings, OnSharedEvent);
+        _gameLog = new ClientLog(() => _settings, names => _ui.Post(_ => OnUnknownCharacters(names), null));
         _panelItem = new ToolStripMenuItem("Settings...", null, (_, _) => ToggleSettings(open: true));
         var itemsMenu = new ToolStripMenuItem("Item share");
         itemsMenu.DropDownItems.AddRange(
@@ -103,6 +108,7 @@ sealed class TrayApp : ApplicationContext
         _timer.Start();
         RegisterKeys();
         _feed.Start();
+        _gameLog.Start();
 
         // First sync right after startup.
         _ = StartupAsync();
@@ -275,13 +281,13 @@ sealed class TrayApp : ApplicationContext
             problem is null ? ToolTipIcon.Info : ToolTipIcon.Warning);
     }
 
-    /// <summary>Warning icon while the server is down. The balloon only shows on a change, not on every sync.</summary>
+    /// <summary>The icon with a warning badge while the server is down. The balloon only shows on a change, not on every sync.</summary>
     void UpdateServerStatus(string? problem)
     {
         if (problem is not null)
         {
             _statusItem.Text += " · server problem";
-            _tray.Icon = SystemIcons.Warning;
+            _tray.Icon = _trayWarningIcon;
             _tray.Text = Truncate($"PoE2 Frens: {problem}", 127);
             if (problem != _serverProblem)
             {
@@ -323,7 +329,22 @@ sealed class TrayApp : ApplicationContext
             case "refresh":
                 Run(() => _overlay.RefreshAsync(itemId));
                 break;
+            case "first":
+                // A friend got somewhere first (a level or a zone); the server sends it to everyone.
+                if (!_settings.ShowFirsts) break;
+                var text = e["text"]?.GetValue<string>() ?? "";
+                Log.Info($"First: {text}");
+                if (text.Length > 0) Run(() => _overlay.ToastAsync(text, false));
+                break;
         }
+    }
+
+    /// <summary>The game log names a character the server doesn't know yet (new or renamed): a sync brings it.</summary>
+    async void OnUnknownCharacters(IReadOnlyList<string> names)
+    {
+        if (DateTime.UtcNow - _lastNewCharacterSyncUtc < TimeSpan.FromMinutes(10)) return;
+        _lastNewCharacterSyncUtc = DateTime.UtcNow;
+        await SyncAsync($"new character in the game log ({string.Join(", ", names)})");
     }
 
     /// <summary>The share key: copies the item under the mouse (the game's Ctrl+Alt+C) and sends it.</summary>
@@ -436,6 +457,7 @@ sealed class TrayApp : ApplicationContext
     {
         _timer.Stop();
         _feed.Stop();
+        _gameLog.Stop();
         _keys.Dispose();
         _overlay.Dispose();
         _tray.Visible = false;
