@@ -3,7 +3,8 @@
 A Windows tray app that keeps your Path of Exile 2 characters up to date on your friend group's site.
 
 - It logs in to pathofexile2.com in its own window (WebView2). The session and cookies stay only on your PC.
-- It reads your characters and their equipment while you play (every 10 minutes) and once after you close the game.
+- It reads your characters and their equipment while you play (every 10 minutes, and about a minute after a level-up
+  or new passives, at most every 3 minutes) and once after you close the game.
 - It sends only what changed to the group server, over the private Tailscale network.
 - It follows the game's log (`Client.txt`) for your levels, deaths, zones and passive points: the site draws your
   passive tree and shows who got where first. See [Game log](#game-log).

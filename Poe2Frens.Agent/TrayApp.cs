@@ -4,7 +4,11 @@ using System.Text.Json.Nodes;
 
 namespace Poe2Frens.Agent;
 
-/// <summary>The tray app: decides when to sync and provides the menu.</summary>
+/// <summary>
+/// The tray app: decides when to sync and provides the menu. Nothing runs on a fixed tick: each job has its own alarm
+/// (the next periodic sync, the sync after the game closes, after a level-up, the next update check), and the game's
+/// start and end come as events (GameMonitor).
+/// </summary>
 sealed class TrayApp : ApplicationContext
 {
     readonly NotifyIcon _tray;
@@ -13,7 +17,9 @@ sealed class TrayApp : ApplicationContext
     readonly ToolStripMenuItem _autostartItem;
     readonly PoeSession _session = new();
     readonly CharacterSync _sync;
-    readonly System.Windows.Forms.Timer _timer = new() { Interval = 15_000 };
+    readonly GameMonitor _game;
+    // One alarm per job; each is set for when its job is due, then set again.
+    readonly System.Windows.Forms.Timer _periodicSync = new(), _afterGameSync = new(), _changedSync = new(), _updateCheck = new();
     readonly ItemOverlay _overlay;
     readonly ItemFeed _feed;
     readonly ClientLog _gameLog;
@@ -32,18 +38,19 @@ sealed class TrayApp : ApplicationContext
     readonly ConfigWatcher _configWatcher;
     bool _applyingSettings;
     DateTime _lastSyncUtc = DateTime.MinValue;
-    DateTime? _syncAfterGameExitUtc;
-    bool _gameWasRunning;
     bool _syncing;
     string? _serverProblem;
     string? _announcedName;   // name already announced; initially the one from config, so the balloon only shows on the first connection
     readonly Version? _updatedFrom;
-    DateTime _nextUpdateCheckUtc = DateTime.MaxValue;   // set after the first sync
     bool _updating;
     Version? _announcedUpdate;   // with AutoUpdate off, each new version is announced once
 
     static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(6);
     static readonly TimeSpan UpdateRetryInterval = TimeSpan.FromHours(1);
+    static readonly TimeSpan AfterGameClosed = TimeSpan.FromSeconds(30);   // GGG's servers need a moment to save the character
+    static readonly TimeSpan ChangedDelay = TimeSpan.FromSeconds(60);      // a level-up brings passives soon after: one sync for both
+    static readonly TimeSpan MinBetweenSyncs = TimeSpan.FromMinutes(3);    // gentle with pathofexile2.com while levelling fast
+    static readonly TimeSpan BusyRetry = TimeSpan.FromMinutes(1);
 
     public TrayApp(Version? updatedFrom)
     {
@@ -107,12 +114,20 @@ sealed class TrayApp : ApplicationContext
         _overlay.PageFailed += message => _tray.ShowBalloonTip(6000, "PoE2 Frens", message, ToolTipIcon.Warning);
 
         _session.LoginCompleted += OnLoginCompleted;
-        _timer.Tick += async (_, _) => await OnTickAsync();
-        _timer.Start();
         _configWatcher = new ConfigWatcher(OnConfigFileChanged);
         RegisterKeys();
         _feed.Start();
+
+        _game = new GameMonitor(() => _settings.ReadGameLog && _gameLog.Following);
+        _game.Changed += OnGameChanged;
+        _periodicSync.Tick += (_, _) => Due(_periodicSync, _game.Running ? "periodic (game running)" : "periodic");
+        _afterGameSync.Tick += (_, _) => Due(_afterGameSync, "game closed");
+        _changedSync.Tick += (_, _) => Due(_changedSync, "level or passives changed (game log)");
+        _updateCheck.Tick += async (_, _) => { _updateCheck.Stop(); await CheckForUpdateAsync(manual: false); };
+        _gameLog.GameStarted += () => _ui.Post(_ => _game.LogSaysStarted(), null);
+        _gameLog.CharacterChanged += () => _ui.Post(_ => OnCharacterChanged(), null);
         _gameLog.Start();
+        _game.Start();
 
         // First sync right after startup.
         _ = StartupAsync();
@@ -125,7 +140,52 @@ sealed class TrayApp : ApplicationContext
             _tray.ShowBalloonTip(4000, "PoE2 Frens", $"Updated to v{Updater.Current.ToString(3)}.", ToolTipIcon.Info);
         Updater.CleanUp();   // again, in case the previous agent was still closing when we started
         await SyncAsync("startup");
-        _nextUpdateCheckUtc = DateTime.UtcNow;
+        Arm(_updateCheck, TimeSpan.Zero);
+    }
+
+    // ---------- When to sync ----------
+
+    /// <summary>Sets an alarm (a one-shot timer) to go off after the given time.</summary>
+    static void Arm(System.Windows.Forms.Timer alarm, TimeSpan wait)
+    {
+        alarm.Stop();
+        alarm.Interval = (int)Math.Clamp(wait.TotalMilliseconds, 1000, int.MaxValue);
+        alarm.Start();
+    }
+
+    /// <summary>A sync alarm went off. If the agent is busy (another sync, an update, the login window), it tries again
+    /// in a minute.</summary>
+    async void Due(System.Windows.Forms.Timer alarm, string reason)
+    {
+        alarm.Stop();
+        if (!await SyncAsync(reason)) Arm(alarm, BusyRetry);
+    }
+
+    /// <summary>The next periodic sync: every GameRunningIntervalMinutes while playing, IdleIntervalMinutes otherwise
+    /// (0 = none), counted from the last sync.</summary>
+    void SchedulePeriodicSync()
+    {
+        var minutes = _game.Running ? _settings.GameRunningIntervalMinutes : _settings.IdleIntervalMinutes;
+        if (minutes <= 0) { _periodicSync.Stop(); return; }
+        Arm(_periodicSync, _lastSyncUtc + TimeSpan.FromMinutes(minutes) - DateTime.UtcNow);
+    }
+
+    void OnGameChanged(bool running)
+    {
+        if (!running) Arm(_afterGameSync, AfterGameClosed);
+        SchedulePeriodicSync();
+    }
+
+    /// <summary>The game log saw a level-up or a passive change: sync in a minute (not again before 3 minutes since
+    /// the last sync). Changes in that minute ride along.</summary>
+    void OnCharacterChanged()
+    {
+        if (_changedSync.Enabled) return;
+        var wait = ChangedDelay;
+        var earliest = _lastSyncUtc + MinBetweenSyncs - DateTime.UtcNow;
+        if (earliest > wait) wait = earliest;
+        Log.Info($"Game log: the character changed; syncing in {wait.TotalSeconds:0} s.");
+        Arm(_changedSync, wait);
     }
 
     /// <summary>config.json was edited by hand: the new settings take effect now.</summary>
@@ -144,6 +204,8 @@ sealed class TrayApp : ApplicationContext
         RegisterKeys();
         _overlay.PushSettings();
         _settingsForm?.Reload();
+        SchedulePeriodicSync();   // the intervals may have changed
+        _game.Recheck();          // the game log may have been turned on or off
     }
 
     bool ShowSetup()
@@ -151,35 +213,6 @@ sealed class TrayApp : ApplicationContext
         using var form = new SetupForm(_settings);
         var ok = form.ShowDialog() == DialogResult.OK;
         return ok;
-    }
-
-    async Task OnTickAsync()
-    {
-        RegisterKeys();   // a key another program held may be free now
-        var running = GameWatcher.IsPoe2Running();
-        var now = DateTime.UtcNow;
-
-        if (running != _gameWasRunning)
-        {
-            Log.Info(running ? "PoE2 started." : "PoE2 closed.");
-            // After the game closes, GGG's servers need a few seconds to save the character.
-            if (!running) _syncAfterGameExitUtc = now.AddSeconds(30);
-            _gameWasRunning = running;
-        }
-
-        if (_syncAfterGameExitUtc is { } exitSync && now >= exitSync)
-        {
-            _syncAfterGameExitUtc = null;
-            await SyncAsync("game closed");
-            return;
-        }
-
-        var interval = running ? _settings.GameRunningIntervalMinutes : _settings.IdleIntervalMinutes;
-        if (interval > 0 && now - _lastSyncUtc >= TimeSpan.FromMinutes(interval))
-            await SyncAsync(running ? "periodic (game running)" : "periodic");
-
-        if (now >= _nextUpdateCheckUtc && !_syncing && !_session.IsWindowVisible)
-            await CheckForUpdateAsync(manual: false);
     }
 
     /// <summary>
@@ -192,10 +225,11 @@ sealed class TrayApp : ApplicationContext
         if (_syncing || _session.IsWindowVisible)
         {
             if (manual) _tray.ShowBalloonTip(3000, "PoE2 Frens", "Busy syncing; try again in a moment.", ToolTipIcon.Info);
+            else Arm(_updateCheck, BusyRetry);
             return;
         }
         _updating = true;
-        _nextUpdateCheckUtc = DateTime.UtcNow + UpdateCheckInterval;
+        Arm(_updateCheck, UpdateCheckInterval);
         try
         {
             var release = await Updater.FindNewerAsync();
@@ -228,7 +262,7 @@ sealed class TrayApp : ApplicationContext
         catch (Exception ex)
         {
             Log.Error("Update failed", ex);
-            _nextUpdateCheckUtc = DateTime.UtcNow + UpdateRetryInterval;
+            Arm(_updateCheck, UpdateRetryInterval);
             _statusItem.Text = "Update failed (see the log)";
             if (manual) _tray.ShowBalloonTip(5000, "PoE2 Frens", $"The update failed: {ex.Message}", ToolTipIcon.Warning);
         }
@@ -245,10 +279,11 @@ sealed class TrayApp : ApplicationContext
         await SyncAsync("after login");
     }
 
-    async Task SyncAsync(string reason)
+    /// <summary>Syncs the characters; false if it couldn't start now (busy).</summary>
+    async Task<bool> SyncAsync(string reason)
     {
         // Don't use the WebView while the user is logging in with it.
-        if (_syncing || _updating || _session.IsWindowVisible) return;
+        if (_syncing || _updating || _session.IsWindowVisible) return false;
         _syncing = true;
         _syncItem.Enabled = false;
         _statusItem.Text = "Syncing...";
@@ -287,10 +322,12 @@ sealed class TrayApp : ApplicationContext
             _session.Release();
             _syncing = false;
             _syncItem.Enabled = true;
+            SchedulePeriodicSync();   // counted from this sync, whatever started it
         }
 
         // On first start without a session, open the login window right away.
         if (openLogin) await _session.ShowLoginWindowAsync();
+        return true;
     }
 
     async Task SendLogsAsync()
@@ -389,7 +426,7 @@ sealed class TrayApp : ApplicationContext
             await _overlay.ToastAsync(text, warn);
     }
 
-    /// <summary>The share key and the settings key from config.json (again on every tick, in case the file changed).
+    /// <summary>The share key and the settings key from the settings (at startup and whenever they change).
     /// The settings key works in game, and also closes the settings window while it's open.</summary>
     void RegisterKeys()
     {
@@ -449,6 +486,8 @@ sealed class TrayApp : ApplicationContext
         _settings.Save();
         RegisterKeys();   // a key changed in the settings works at once
         _overlay.PushSettings();
+        SchedulePeriodicSync();
+        _game.Recheck();
     }
 
     void OpenHistory()
@@ -473,7 +512,8 @@ sealed class TrayApp : ApplicationContext
 
     protected override void ExitThreadCore()
     {
-        _timer.Stop();
+        foreach (var alarm in new[] { _periodicSync, _afterGameSync, _changedSync, _updateCheck }) alarm.Dispose();
+        _game.Dispose();
         _configWatcher.Dispose();
         _feed.Stop();
         _gameLog.Stop();

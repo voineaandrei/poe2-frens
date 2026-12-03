@@ -12,6 +12,16 @@ this one, in `../server`.
 - The PoE session (`Authorization: Bearer`, `__POESESSION`) stays on the user's PC. It is never sent to the server
   and never appears in the log (see `Log.cs`, `Redact`).
 
+## When the agent acts (no fixed tick)
+
+- config.json is read once at startup and kept in memory; `ConfigWatcher` reloads it when the file is edited by hand.
+- `GameMonitor`: the game's start comes from Client.txt (`***** LOG FILE OPENING *****`), its end from Windows (the
+  process's Exited event). Only without a game log does it look for the game, once a minute.
+- `TrayApp` has one alarm (one-shot timer) per job: the periodic sync, the sync 30 s after the game closes, the sync
+  after a level-up or passive change (from the game log, at most every 3 minutes), the update check (6 h). Don't add a
+  polling loop for these.
+- Client.txt itself is still read every 2 s: the game keeps it open, and Windows doesn't reliably report its appends.
+
 ## How we read the data
 
 - `https://pathofexile2.com/internal-api/my-account/characters?realm=poe2` and `.../character/<id>?realm=poe2` return

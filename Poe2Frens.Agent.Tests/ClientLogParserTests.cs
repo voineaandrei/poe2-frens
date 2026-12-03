@@ -200,4 +200,16 @@ public class ClientLogParserTests
     {
         Assert.Empty(_parser.Feed(line, () => [Me]));
     }
+
+    [Fact]
+    public void OnlyFreshLines_AreNews()
+    {
+        // The history (an old "game started" or level-up) must not start a sync; a line from just now does.
+        string At(DateTime t) => $"{t:yyyy/MM/dd HH:mm:ss} 1 aa [INFO Client 1] ***** LOG FILE OPENING *****";
+        Assert.True(ClientLog.IsFresh(At(DateTime.Now)));
+        Assert.True(ClientLog.IsFresh(At(DateTime.Now.AddMinutes(-4))));
+        Assert.False(ClientLog.IsFresh(At(DateTime.Now.AddMinutes(-10))));
+        Assert.False(ClientLog.IsFresh(At(new DateTime(2024, 12, 24, 10, 0, 0))));
+        Assert.False(ClientLog.IsFresh("***** LOG FILE OPENING *****"));
+    }
 }

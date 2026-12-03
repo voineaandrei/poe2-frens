@@ -11,25 +11,24 @@ static class GameWatcher
         "PathOfExileEGS", "PathOfExile_x64EGS",
     ];
 
-    /// <summary>True if PoE2 is running. PoE1 uses the same process names, so we also check the folder.</summary>
-    public static bool IsPoe2Running()
+    /// <summary>The running PoE2 process (the caller disposes it), or null. PoE1 uses the same process names, so the
+    /// folder is checked too.</summary>
+    public static Process? FindPoe2()
     {
         foreach (var name in ProcessNames)
         {
             foreach (var process in Process.GetProcessesByName(name))
             {
-                using (process)
-                {
-                    string? path = null;
-                    try { path = process.MainModule?.FileName; }
-                    catch { /* no access to the module: assume it's PoE2 */ }
+                string? path = null;
+                try { path = process.MainModule?.FileName; }
+                catch { /* no access to the module: assume it's PoE2 */ }
 
-                    if (path is null || path.Contains("Path of Exile 2", StringComparison.OrdinalIgnoreCase))
-                        return true;
-                }
+                if (path is null || path.Contains("Path of Exile 2", StringComparison.OrdinalIgnoreCase))
+                    return process;
+                process.Dispose();
             }
         }
-        return false;
+        return null;
     }
 
     /// <summary>The folders PoE2 runs from right now (where its logs folder is).</summary>
