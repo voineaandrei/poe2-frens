@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
@@ -29,6 +30,8 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
     const int BatchSize = 500;
     static readonly TimeSpan Idle = TimeSpan.FromSeconds(2);
     static readonly TimeSpan FindAgain = TimeSpan.FromMinutes(1);
+    static readonly TimeSpan RetrySoon = TimeSpan.FromSeconds(30);      // the server can't be reached: usually it's back soon
+    static readonly TimeSpan RetryLater = TimeSpan.FromMinutes(10);     // the server answers but won't take the events yet
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
     static string StateFile => Path.Combine(AppPaths.Root, "clientlog.json");
 
@@ -37,6 +40,9 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
     string? _path;
     DateTime _nextFindUtc;
     bool _announcedPath;
+    string? _sendProblem;   // the last problem logged, so a server that stays down isn't logged every 30 s
+
+    enum Sent { Yes, RetrySoon, RetryLater }
 
     public void Start() => _loop ??= Task.Run(() => LoopAsync(_stop.Token));
 
@@ -72,7 +78,12 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                 // Whatever the server doesn't have yet goes first.
                 if (outbox.Count > 0)
                 {
-                    if (!await SendAsync(s, outbox, stop)) { await Task.Delay(TimeSpan.FromSeconds(30), stop); continue; }
+                    var sent = await SendAsync(s, outbox, stop);
+                    if (sent != Sent.Yes)
+                    {
+                        await Task.Delay(sent == Sent.RetryLater ? RetryLater : RetrySoon, stop);
+                        continue;
+                    }
                     outbox.Clear();
                     state.Offset = readUpTo;
                     state.Parser = parser.State.Clone();
@@ -135,8 +146,11 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
         }
     }
 
-    /// <summary>Sends the events in batches; true once the server has all of them.</summary>
-    async Task<bool> SendAsync(Settings s, List<LogEvent> events, CancellationToken stop)
+    /// <summary>
+    /// Sends the events in batches. Nothing is lost when it fails: the events stay in the outbox and the place in the
+    /// file isn't saved, so they're sent again later (the server ignores the ones it already has).
+    /// </summary>
+    async Task<Sent> SendAsync(Settings s, List<LogEvent> events, CancellationToken stop)
     {
         var unknown = new HashSet<string>();
         var newest = "";
@@ -152,10 +166,18 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                 if (!string.IsNullOrWhiteSpace(s.ApiToken))
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", s.ApiToken);
                 using var response = await Http.SendAsync(request, stop);
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    // The server runs, but a version from before the game log: nothing changes until it's updated.
+                    Problem("the server is too old for the game log (it needs the version from 2026-12-03 or newer); "
+                        + $"trying again every {RetryLater.TotalMinutes:0} minutes, nothing is lost");
+                    return Sent.RetryLater;
+                }
                 if (!response.IsSuccessStatusCode)
                 {
-                    Log.Warn($"Game log: the server refused {batch.Count} events (HTTP {(int)response.StatusCode}).");
-                    return false;
+                    var code = (int)response.StatusCode;
+                    Problem($"the server refused the events (HTTP {code}); trying again, nothing is lost");
+                    return code is 401 or 403 or 400 ? Sent.RetryLater : Sent.RetrySoon;
                 }
                 var answer = JsonNode.Parse(await response.Content.ReadAsStringAsync(stop));
                 foreach (var name in answer?["unknownCharacters"]?.AsArray() ?? [])
@@ -163,18 +185,31 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException && !stop.IsCancellationRequested)
             {
-                Log.Warn($"Game log: can't reach the server ({ex.Message}).");
-                return false;
+                Problem($"can't reach the server ({ex.Message}); trying again every {RetrySoon.TotalSeconds:0} s, nothing is lost");
+                return Sent.RetrySoon;
             }
             var last = batch[^1].At;
             if (string.CompareOrdinal(last, newest) > 0) newest = last;
+        }
+        if (_sendProblem is not null)
+        {
+            Log.Info("Game log: the server takes the events again.");
+            _sendProblem = null;
         }
         if (events.Count >= BatchSize) Log.Info($"Game log: sent {events.Count} events (up to {newest}).");
 
         // A character the server hasn't seen yet, played right now: a sync brings it (its league decides the firsts).
         if (unknown.Count > 0 && DateTimeOffset.TryParse(newest, out var at) && DateTimeOffset.UtcNow - at < TimeSpan.FromMinutes(10))
             unknownCharacters([.. unknown]);
-        return true;
+        return Sent.Yes;
+    }
+
+    /// <summary>Logs a sending problem once, not at every retry.</summary>
+    void Problem(string text)
+    {
+        if (text == _sendProblem) return;
+        _sendProblem = text;
+        Log.Warn($"Game log: {text}.");
     }
 
     /// <summary>Complete lines from the offset on (at most a chunk), and where they end.</summary>
