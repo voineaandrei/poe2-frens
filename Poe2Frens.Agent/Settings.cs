@@ -151,7 +151,9 @@ sealed class Settings
         var text = ToCommentedJson();
         lock (WriteGate)
         {
-            File.WriteAllText(AppPaths.ConfigFile, text);
+            // Atomic: a crash mid-save never leaves half a config.json (the file watcher sees the rename and ignores it,
+            // since the text is ours).
+            AtomicFile.WriteAllText(AppPaths.ConfigFile, text);
             _lastWritten = text;
         }
     }

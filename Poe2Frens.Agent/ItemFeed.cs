@@ -14,7 +14,9 @@ namespace Poe2Frens.Agent;
 sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
 {
     static readonly TimeSpan CheckSettingsEvery = TimeSpan.FromSeconds(3);
-    static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
+    // Connecting again after a failure: 5 s, 10 s, 20 s, then every 30 s (ServerApi.Backoff, like every other request).
+    static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(5);
+    static readonly TimeSpan MaxRetry = TimeSpan.FromSeconds(30);
 
     readonly SynchronizationContext _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
     CancellationTokenSource? _stop;
@@ -39,7 +41,7 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
         HubConnection? connection = null;
         (string Url, string Token) target = ("", "");
         bool? ownSent = null;
-        var backoff = TimeSpan.Zero;
+        var failures = 0;
         var retryAt = DateTime.MinValue;
         string? problem = null;   // logged once, until the connection works again
 
@@ -58,8 +60,8 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
                 {
                     await connection.DisposeAsync();
                     connection = null;
-                    retryAt = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-                    Log.Warn("Item feed: the connection was closed; connecting again in 5 s.");
+                    retryAt = DateTime.UtcNow + FirstRetry;
+                    Log.Warn($"Item feed: the connection was closed; connecting again in {FirstRetry.TotalSeconds:0} s.");
                 }
 
                 if (connection is not null && wanted != target)
@@ -80,15 +82,14 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
                         ownSent = null;
                         Log.Info(problem is null ? "Item feed: listening for shared items." : "Item feed: connected again.");
                         problem = null;
-                        backoff = TimeSpan.Zero;
+                        failures = 0;
                     }
                     catch (Exception ex) when (!stop.IsCancellationRequested)
                     {
                         await next.DisposeAsync();
                         if (ex.Message != problem) Log.Warn($"Item feed: {ex.Message}. Trying again in a while.");
                         problem = ex.Message;
-                        backoff = backoff == TimeSpan.Zero ? TimeSpan.FromSeconds(5) : TimeSpan.FromTicks(Math.Min(backoff.Ticks * 2, MaxBackoff.Ticks));
-                        retryAt = DateTime.UtcNow + backoff;
+                        retryAt = DateTime.UtcNow + ServerApi.Backoff(++failures, FirstRetry, MaxRetry);
                     }
                 }
 
@@ -114,7 +115,7 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
                 .WithUrl(server + "/hubs/items", options =>
                 {
                     // The token for the agent on the server's PC; friends are recognized by their Tailscale address.
-                    if (token.Length > 0) options.Headers["Authorization"] = "Bearer " + token;
+                    if (ServerApi.Authorization(token) is { } authorization) options.Headers["Authorization"] = authorization;
                 })
                 .WithAutomaticReconnect(new Forever())
                 .Build();
@@ -132,12 +133,11 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
         }
     }
 
-    /// <summary>Reconnects after 0, 2, 5, 10 s, then every 30 s, for as long as it takes (the server restarting, sleep,
-    /// Tailscale down).</summary>
+    /// <summary>Reconnects at once, then after 2, 4, 8, 16 s, then every 30 s, for as long as it takes (the server
+    /// restarting, sleep, Tailscale down).</summary>
     sealed class Forever : IRetryPolicy
     {
-        static readonly TimeSpan[] Delays = [TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
         public TimeSpan? NextRetryDelay(RetryContext context) =>
-            context.PreviousRetryCount < Delays.Length ? Delays[context.PreviousRetryCount] : MaxBackoff;
+            context.PreviousRetryCount == 0 ? TimeSpan.Zero : ServerApi.Backoff((int)context.PreviousRetryCount, TimeSpan.FromSeconds(2), MaxRetry);
     }
 }

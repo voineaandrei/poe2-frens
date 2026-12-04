@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Tests for the agent's logic that runs without a window: the game log parser. Run: dotnet test -->
+  <!-- Tests for the agent's logic that runs without a window: the game log parser, the server requests (ServerApi), files and small rules. Run: dotnet test -->
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>

@@ -7,7 +7,7 @@ namespace Poe2Frens.Agent;
 sealed class SetupForm : Form
 {
     readonly Settings _settings;
-    readonly TextBox _server = new() { Width = 340, PlaceholderText = "automat (prin Tailscale)" };
+    readonly TextBox _server = new() { Width = 340, PlaceholderText = "automatic (through Tailscale)" };
     readonly Label _status = new() { AutoSize = true, MaximumSize = new Size(340, 0) };
     readonly Button _save = new() { Text = "Save", AutoSize = true };
 
@@ -60,7 +60,7 @@ sealed class SetupForm : Form
         _save.Enabled = false;
         UseWaitCursor = true;
         _status.ForeColor = SystemColors.ControlText;
-        _status.Text = "Verific...";
+        _status.Text = "Checking...";
         try
         {
             _settings.ServerUrl = url;

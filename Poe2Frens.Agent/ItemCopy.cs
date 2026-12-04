@@ -5,6 +5,7 @@ namespace Poe2Frens.Agent;
 /// <summary>
 /// Copies the item under the mouse: presses the game's own "copy item" keys (Ctrl+Alt+C, the advanced copy with
 /// tiers) once, then reads the clipboard once. It only runs from the share key, so one key press does one copy.
+/// What the user had on the clipboard (text, files or a picture) is put back afterwards.
 /// </summary>
 static class ItemCopy
 {
@@ -25,6 +26,7 @@ static class ItemCopy
     /// <summary>The copied item's text, or null if nothing new reached the clipboard (no item under the mouse).</summary>
     public static async Task<string?> CopyHoveredItemAsync()
     {
+        var saved = await SaveClipboardAsync();
         var before = GetClipboardSequenceNumber();
         // Shift or Win held for the share key would turn the game's Ctrl+Alt+C into another combination: let them go.
         var release = new List<Input>();
@@ -48,12 +50,35 @@ static class ItemCopy
             if (DateTime.UtcNow > deadline) { Log.Info("Item share: the game put nothing on the clipboard."); return null; }
             await Task.Delay(20);
         }
+        var copied = GetClipboardSequenceNumber();
+        var text = await TryClipboardAsync(() => Clipboard.ContainsText() ? Clipboard.GetText() : null);
+        // Put back what the user had, unless something else changed the clipboard since the game's copy.
+        if (saved is not null && GetClipboardSequenceNumber() == copied)
+            await TryClipboardAsync(() => { Clipboard.SetDataObject(saved, copy: true); return true; });
+        return text;
+    }
+
+    /// <summary>A copy of the clipboard's text, files or picture, or null when it holds none of them.</summary>
+    static Task<DataObject?> SaveClipboardAsync() => TryClipboardAsync(() =>
+    {
+        var saved = new DataObject();
+        if (Clipboard.ContainsText()) saved.SetText(Clipboard.GetText());
+        else if (Clipboard.ContainsFileDropList()) saved.SetFileDropList(Clipboard.GetFileDropList());
+        else if (Clipboard.ContainsImage() && Clipboard.GetImage() is { } image) saved.SetImage(image);
+        else return null;
+        return saved;
+    });
+
+    /// <summary>Another program (the game, right after its copy) may hold the clipboard for a moment: try a few times.</summary>
+    static async Task<T?> TryClipboardAsync<T>(Func<T?> use)
+    {
         for (var attempt = 0; attempt < 5; attempt++)
         {
-            try { return Clipboard.ContainsText() ? Clipboard.GetText() : null; }
-            catch (ExternalException) { await Task.Delay(30); }   // the game may still hold the clipboard
+            try { return use(); }
+            catch (ExternalException) { await Task.Delay(30); }
         }
-        return null;
+        Log.Info("Item share: the clipboard stayed busy.");
+        return default;
     }
 
     static bool Press(Input[] keys)

@@ -51,6 +51,34 @@ The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (config.json, logs, snapsho
   "latest release" answer (`tag_name`, `assets[].name`, `.digest`, `.browser_download_url`).
 - A change to the update logic only reaches friends one release later: their running agent uses its own copy.
 
+## Conventions (one way to do each thing)
+
+When the code already solves a kind of problem, use that solution. If it doesn't fit, change it for everyone
+instead of adding a second way, and update this list.
+
+- Requests to the group server go only through `ServerApi` (address, token, JSON, timeouts, User-Agent).
+  No new HttpClient. The Updater keeps its own: it talks to GitHub, not to our server.
+- One rule for failures: no answer or 5xx means try again later, with `ServerApi.Backoff`; 4xx means skip
+  that item, log it and report why. One refused item never stops a whole round.
+- Files the agent reads back (config.json, state.json, clientlog.json) are written with
+  `AtomicFile.WriteAllText`. Logs, snapshots and debug files may be written directly.
+- Back to the UI thread through a `SynchronizationContext` captured on the UI thread. No hidden Control
+  created only for BeginInvoke.
+- The game's process, folder and window come only from `GameWatcher` (one rule: `IsPoe2`). No new loops
+  over processes.
+- Code that can be tested without a window gets a test in Poe2Frens.Agent.Tests (a fake handler for
+  ServerApi, see ServerApiTests).
+
+### Planned, not in the code yet
+
+The direction agreed on; don't build a different way meanwhile. Until they land, follow the code as it is.
+
+- Live data from the server goes through one SignalR channel, to agents and to the site alike, in one
+  envelope `{ type, data }` with types from one closed list. No type guessed from the text (today a meme is
+  recognized by its "Meme: " prefix).
+- Admin commands to an agent (memes, log requests) go through the live channel when the agent is online.
+- One time format everywhere (UTC "yyyy-MM-ddTHH:mm:ssZ"), through one helper on each side.
+
 ## Style
 
 - Everything is in English: user-facing texts (tray, messages), comments, docs and commit messages.

@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using System.Text;
 
 namespace Poe2Frens.Agent;
@@ -11,8 +10,8 @@ namespace Poe2Frens.Agent;
 static class LogUpload
 {
     const int Days = 3;
-    const int MaxChars = 1_500_000;
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
+    /// <summary>What we send, in bytes (UTF-8, as it travels): under the server's 2 MB (AgentLogStore.MaxBytes).</summary>
+    internal const int MaxBytes = 1_900_000;
 
     /// <summary>Null on success; otherwise, the message for the user.</summary>
     public static async Task<string?> SendAsync(Settings settings, string reason)
@@ -22,29 +21,29 @@ static class LogUpload
         Log.Info($"Sending logs to the server ({reason}).");
         var header = $"PoE2 Frens agent v{Application.ProductVersion}, Windows {Environment.OSVersion.Version}, " +
                      $"sent {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} ({reason}){Environment.NewLine}{Environment.NewLine}";
-        var text = header + Log.ReadRecent(Days, MaxChars);
+        var text = header + KeepLastBytes(Log.ReadRecent(Days, int.MaxValue), MaxBytes - Encoding.UTF8.GetByteCount(header));
 
-        try
+        var reply = await ServerApi.PostTextAsync(settings, "/api/logs", text, ServerApi.Default);
+        if (reply.Ok)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, settings.ServerUrl.TrimEnd('/') + "/api/logs")
-            {
-                Content = new StringContent(text, Encoding.UTF8, "text/plain"),
-            };
-            if (!string.IsNullOrWhiteSpace(settings.ApiToken))
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiToken);
-            using var response = await Http.SendAsync(request);
-            if (response.IsSuccessStatusCode)
-            {
-                Log.Info($"Logs reached the server ({text.Length / 1024} KB).");
-                return null;
-            }
-            Log.Warn($"Server refused the logs: HTTP {(int)response.StatusCode}.");
-            return $"The server refused the logs ({(int)response.StatusCode}).";
+            Log.Info($"Logs reached the server ({Encoding.UTF8.GetByteCount(text) / 1024} KB).");
+            return null;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-        {
-            Log.Warn($"Could not send the logs: {ex.Message}");
-            return "The group server isn't answering. Check that Tailscale is running.";
-        }
+        Log.Warn($"Could not send the logs: {reply.Error}");
+        return reply.Outcome == ServerOutcome.Unreachable
+            ? "The group server isn't answering. Check that Tailscale is running."
+            : $"The server refused the logs ({reply.Error}).";
+    }
+
+    /// <summary>The end of <paramref name="text"/> (the newest lines) that fits in <paramref name="maxBytes"/> bytes of
+    /// UTF-8, never cutting a character in two; with a mark where the start was cut.</summary>
+    internal static string KeepLastBytes(string text, int maxBytes)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        if (bytes.Length <= maxBytes) return text;
+        var mark = "[…start cut…]" + Environment.NewLine;
+        var start = bytes.Length - (maxBytes - Encoding.UTF8.GetByteCount(mark));
+        while (start < bytes.Length && (bytes[start] & 0xC0) == 0x80) start++;   // not in the middle of a character
+        return mark + Encoding.UTF8.GetString(bytes, start, bytes.Length - start);
     }
 }

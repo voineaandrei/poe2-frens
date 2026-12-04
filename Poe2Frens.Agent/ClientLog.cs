@@ -1,8 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -30,9 +27,10 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
     const int BatchSize = 500;
     static readonly TimeSpan Idle = TimeSpan.FromSeconds(2);
     static readonly TimeSpan FindAgain = TimeSpan.FromMinutes(1);
-    static readonly TimeSpan RetrySoon = TimeSpan.FromSeconds(30);      // the server can't be reached: usually it's back soon
-    static readonly TimeSpan RetryLater = TimeSpan.FromMinutes(10);     // the server answers but won't take the events yet
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
+    // No answer or 5xx: usually it's back soon. 30 s, then longer while it stays down (at most 5 min).
+    static readonly TimeSpan RetrySoon = TimeSpan.FromSeconds(30);
+    static readonly TimeSpan RetrySoonMax = TimeSpan.FromMinutes(5);
+    static readonly TimeSpan RetryLater = TimeSpan.FromMinutes(10);     // 4xx: the server answers but won't take the events yet
     static string StateFile => Path.Combine(AppPaths.Root, "clientlog.json");
 
     readonly CancellationTokenSource _stop = new();
@@ -41,6 +39,7 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
     DateTime _nextFindUtc;
     bool _announcedPath;
     string? _sendProblem;   // the last problem logged, so a server that stays down isn't logged every 30 s
+    int _failures;          // sends in a row the server didn't take, for the wait before the next one
 
     enum Sent { Yes, RetrySoon, RetryLater }
 
@@ -97,9 +96,11 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                     var sent = await SendAsync(s, outbox, stop);
                     if (sent != Sent.Yes)
                     {
-                        await Task.Delay(sent == Sent.RetryLater ? RetryLater : RetrySoon, stop);
+                        _failures++;
+                        await Task.Delay(sent == Sent.RetryLater ? RetryLater : ServerApi.Backoff(_failures, RetrySoon, RetrySoonMax), stop);
                         continue;
                     }
+                    _failures = 0;
                     outbox.Clear();
                     state.Offset = readUpTo;
                     state.Parser = parser.State.Clone();
@@ -190,37 +191,23 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
         for (var i = 0; i < events.Count; i += BatchSize)
         {
             var batch = events.GetRange(i, Math.Min(BatchSize, events.Count - i));
-            try
+            var reply = await ServerApi.PostJsonAsync(s, "/api/log-events", new { events = batch }, ServerApi.Default, stop);
+            switch (reply.Outcome)
             {
-                using var request = new HttpRequestMessage(HttpMethod.Post, s.ServerUrl.TrimEnd('/') + "/api/log-events")
-                {
-                    Content = JsonContent.Create(new { events = batch }, options: JsonSerializerOptions.Web),
-                };
-                if (!string.IsNullOrWhiteSpace(s.ApiToken))
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", s.ApiToken);
-                using var response = await Http.SendAsync(request, stop);
-                if (response.StatusCode == HttpStatusCode.NotFound)
-                {
+                case ServerOutcome.Rejected when reply.Status == 404:
                     // The server runs, but a version from before the game log: nothing changes until it's updated.
                     Problem("the server is too old for the game log (it needs the version from 2026-12-03 or newer); "
                         + $"trying again every {RetryLater.TotalMinutes:0} minutes, nothing is lost");
                     return Sent.RetryLater;
-                }
-                if (!response.IsSuccessStatusCode)
-                {
-                    var code = (int)response.StatusCode;
-                    Problem($"the server refused the events (HTTP {code}); trying again, nothing is lost");
-                    return code is 401 or 403 or 400 ? Sent.RetryLater : Sent.RetrySoon;
-                }
-                var answer = JsonNode.Parse(await response.Content.ReadAsStringAsync(stop));
-                foreach (var name in answer?["unknownCharacters"]?.AsArray() ?? [])
-                    if (name?.GetValue<string>() is { } n) unknown.Add(n);
+                case ServerOutcome.Rejected:
+                    Problem($"the server refused the events ({reply.Error}); trying again every {RetryLater.TotalMinutes:0} minutes, nothing is lost");
+                    return Sent.RetryLater;
+                case ServerOutcome.Unreachable or ServerOutcome.ServerError:
+                    Problem($"the server didn't take the events ({reply.Error}); trying again soon, nothing is lost");
+                    return Sent.RetrySoon;
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException && !stop.IsCancellationRequested)
-            {
-                Problem($"can't reach the server ({ex.Message}); trying again every {RetrySoon.TotalSeconds:0} s, nothing is lost");
-                return Sent.RetrySoon;
-            }
+            foreach (var name in reply.Body?["unknownCharacters"] as JsonArray ?? [])
+                if (name is JsonValue v && v.TryGetValue<string>(out var n)) unknown.Add(n);
             var last = batch[^1].At;
             if (string.CompareOrdinal(last, newest) > 0) newest = last;
         }
@@ -337,12 +324,8 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
         return new();
     }
 
-    static void SaveState(ClientLogState state)
-    {
-        var temp = StateFile + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(temp, StateFile, overwrite: true);
-    }
+    static void SaveState(ClientLogState state) =>
+        AtomicFile.WriteAllText(StateFile, JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }));
 }
 
 /// <summary>How far the game log was read: the file, the byte after the last line the server has, and the parser's memory.</summary>

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net.Http.Headers;
 using System.Text.Json.Nodes;
 
 namespace Poe2Frens.Agent;
@@ -12,7 +11,6 @@ namespace Poe2Frens.Agent;
 static class ServerLink
 {
     public const int DefaultPort = 5080;
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(4) };
 
     /// <summary>Null if the server is found and recognizes us; otherwise, the message for the user.</summary>
     public static async Task<string?> EnsureAsync(Settings settings)
@@ -30,10 +28,11 @@ static class ServerLink
             settings.Save();
         }
 
-        var (name, status) = await WhoAmIAsync(settings);
-        if (name is null) Log.Warn($"The server didn't tell us who we are (whoami: {(status == 0 ? "no response" : $"HTTP {status}")}).");
+        var whoami = await ServerApi.GetAsync(settings, "/api/whoami", ServerApi.Probe);
+        var name = whoami.Body?["name"] is JsonValue n && n.TryGetValue<string>(out var text) ? text : null;
+        if (name is null) Log.Warn($"The server didn't tell us who we are (whoami: {whoami.Error ?? "no name in the answer"}).");
         if (name is null)
-            return status == 401
+            return whoami.Status == 401
                 ? "The server doesn't recognize you. Connect through Tailscale (or ask the admin for a token)."
                 : "The group server isn't answering. Check that Tailscale is running.";
 
@@ -51,37 +50,17 @@ static class ServerLink
     /// <summary>Null if the given address hosts a PoE2 Frens server; otherwise, why not.</summary>
     static async Task<string?> ProbeAsync(string baseUrl)
     {
-        try
-        {
-            var body = JsonNode.Parse(await Http.GetStringAsync(baseUrl.TrimEnd('/') + "/api/health"));
-            return body?["app"]?.GetValue<string>() == "poe2frens" ? null : "answers, but isn't a PoE2 Frens server";
-        }
-        catch (TaskCanceledException) { return "isn't answering (timeout)"; }
-        catch (HttpRequestException ex) { return ex.StatusCode is { } code ? $"HTTP {(int)code}" : ex.Message; }
-        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return "invalid response"; }
+        var reply = await ServerApi.GetAsync(baseUrl, "/api/health", token: null, ServerApi.Probe);
+        if (!reply.Ok) return reply.Outcome == ServerOutcome.Unreachable ? $"isn't answering ({reply.Error})" : reply.Error;
+        return reply.Body?["app"] is JsonValue app && app.TryGetValue<string>(out var name) && name == "poe2frens"
+            ? null
+            : "answers, but isn't a PoE2 Frens server";
     }
 
     static bool LogProbe(string url, string failure)
     {
         Log.Warn($"Server {url} {failure}. Searching through Tailscale.");
         return true;
-    }
-
-    static async Task<(string? Name, int Status)> WhoAmIAsync(Settings settings)
-    {
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, settings.ServerUrl.TrimEnd('/') + "/api/whoami");
-            if (!string.IsNullOrWhiteSpace(settings.ApiToken))
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiToken);
-            using var response = await Http.SendAsync(request);
-            if (!response.IsSuccessStatusCode) return (null, (int)response.StatusCode);
-            return (JsonNode.Parse(await response.Content.ReadAsStringAsync())?["name"]?.GetValue<string>(), 200);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
-        {
-            return (null, 0);
-        }
     }
 
     /// <summary>Tries, in parallel, every online Tailscale device on the server port.</summary>

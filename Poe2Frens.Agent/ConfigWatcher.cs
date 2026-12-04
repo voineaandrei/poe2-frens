@@ -9,11 +9,12 @@ sealed class ConfigWatcher : IDisposable
 {
     readonly FileSystemWatcher _watcher;
     readonly System.Windows.Forms.Timer _settle = new() { Interval = 400 };
-    readonly Control _ui = new();
+    // The watcher's events come on a thread-pool thread: the timer must be started on the UI thread.
+    readonly SynchronizationContext _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+    bool _disposed;
 
     public ConfigWatcher(Action changed)
     {
-        _ui.CreateControl();   // the events come on a thread-pool thread: the timer must be started on the UI thread
         _settle.Tick += (_, _) => { _settle.Stop(); changed(); };
         Directory.CreateDirectory(AppPaths.Root);
         _watcher = new FileSystemWatcher(AppPaths.Root, Path.GetFileName(AppPaths.ConfigFile))
@@ -27,16 +28,17 @@ sealed class ConfigWatcher : IDisposable
         _watcher.EnableRaisingEvents = true;
     }
 
-    void Poke()
+    void Poke() => _ui.Post(_ =>
     {
-        if (!_ui.IsHandleCreated) return;
-        _ui.BeginInvoke(() => { _settle.Stop(); _settle.Start(); });
-    }
+        if (_disposed) return;
+        _settle.Stop();
+        _settle.Start();
+    }, null);
 
     public void Dispose()
     {
+        _disposed = true;
         _watcher.Dispose();
         _settle.Dispose();
-        _ui.Dispose();
     }
 }

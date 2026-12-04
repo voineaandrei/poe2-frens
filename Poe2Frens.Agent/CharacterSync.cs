@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -11,7 +10,7 @@ sealed record CharacterRef(string Id, string Name);
 
 enum SyncStatus { Ok, NeedsLogin, NoCharactersFound, Failed }
 
-sealed record SyncResult(SyncStatus Status, int Characters = 0, int Changed = 0, int Sent = 0, string? Error = null)
+sealed record SyncResult(SyncStatus Status, int Characters = 0, int Changed = 0, int Sent = 0, string? Error = null, int Refused = 0)
 {
     /// <summary>Null if the server answered normally (or isn't configured); otherwise, what's wrong, for the user.</summary>
     public string? ServerProblem { get; init; }
@@ -24,10 +23,12 @@ sealed class CharacterState
     public string? LastSentHash { get; set; }
 }
 
+/// <summary>What to do after sending one character, by the server's answer.</summary>
+enum AfterSend { Sent, SkipCharacter, StopRound }
+
 /// <summary>Discovers the account's characters, fetches each one's equipment and sends what changed.</summary>
 sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
 {
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
     static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
     // Candidates for the character list endpoint, tried if the page doesn't request it by itself.
@@ -52,43 +53,31 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
         return result with { ServerProblem = serverProblem };
     }
 
-    /// <summary>Tells the server the agent is alive, so the site shows the last sync even when nothing changed.</summary>
-    /// <summary>Returns the server problem (or null) and whether the admin requested the logs.</summary>
+    /// <summary>
+    /// Tells the server the agent is alive, so the site shows the last sync even when nothing changed.
+    /// Returns the server problem (or null) and whether the admin requested the logs.
+    /// </summary>
     static async Task<(string? Problem, bool SendLogs)> ReportSyncAsync(Settings config, SyncResult result)
     {
         var status = result.Status switch
         {
+            SyncStatus.Ok when result.Refused > 0 => "refused",   // the site shows it: some characters weren't taken
             SyncStatus.Ok => "ok",
             SyncStatus.NeedsLogin => "needs-login",
             SyncStatus.NoCharactersFound => "no-characters",
             _ => "failed",
         };
-        try
+        var reply = await ServerApi.PostJsonAsync(config, "/api/sync",
+            new { status, agentVersion = Application.ProductVersion, detail = result.Error }, ServerApi.Default);
+        if (reply.Ok) return (null, reply.Body?["sendLogs"] is JsonValue v && v.TryGetValue<bool>(out var send) && send);
+
+        Log.Warn($"Could not notify the server: {reply.Error}");
+        return (reply.Outcome switch
         {
-            var payload = new JsonObject { ["status"] = status, ["agentVersion"] = Application.ProductVersion, ["detail"] = result.Error };
-            using var request = new HttpRequestMessage(HttpMethod.Post, config.ServerUrl.TrimEnd('/') + "/api/sync")
-            {
-                Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"),
-            };
-            // Without a token, the server recognizes us by the Tailscale account.
-            if (!string.IsNullOrWhiteSpace(config.ApiToken))
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiToken);
-            using var response = await Http.SendAsync(request);
-            if (response.IsSuccessStatusCode)
-            {
-                var answer = JsonNode.Parse(await response.Content.ReadAsStringAsync());
-                return (null, answer?["sendLogs"]?.GetValue<bool>() == true);
-            }
-            Log.Warn($"Server answered {(int)response.StatusCode} to the sync notice.");
-            return (response.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                ? "The server rejects the token in config.json. Ask for a new token."
-                : $"The server answered with an error ({(int)response.StatusCode}).", false);
-        }
-        catch (Exception ex)
-        {
-            Log.Warn($"Could not notify the server: {ex.Message}");
-            return ("The group server isn't answering. Check that Tailscale is running.", false);
-        }
+            ServerOutcome.Unreachable => "The group server isn't answering. Check that Tailscale is running.",
+            _ when reply.Status == 401 => "The server doesn't recognize you. Connect through Tailscale (or ask the admin for a new token).",
+            _ => $"The server answered with an error ({reply.Status}: {reply.Error}).",
+        }, false);
     }
 
     async Task<SyncResult> RunCoreAsync(bool serverReady)
@@ -103,7 +92,8 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
 
             var state = LoadState();
             int changed = 0, sent = 0, fetchErrors = 0;
-            var serverReachable = serverReady;   // after the first failed send we stop trying this round
+            var refused = new List<string>();     // characters the server didn't take (4xx), with why
+            var serverReachable = serverReady;   // no answer or 5xx: we stop sending this round; 4xx skips one character
             var config = settings();
 
             foreach (var character in refs)
@@ -115,7 +105,7 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
                     Log.Warn($"{character.Name} ({character.Id}): pathofexile2.com answered HTTP {status}" + status switch
                     {
                         0 => " (no response: network, or the page didn't load)",
-                        401 or 403 => " (sesiunea PoE a expirat?)",
+                        401 or 403 => " (has the PoE session expired?)",
                         429 => " (too many requests: GGG is rate limiting us)",
                         >= 500 => " (error on GGG's servers)",
                         _ => "",
@@ -137,17 +127,25 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
                     SaveSnapshot(name, data);
                     entry.LastHash = hash;
                     changed++;
-                    Log.Info($"{name}: s-a schimbat (nivel {data["level"]}).");
+                    Log.Info($"{name}: changed (level {data["level"]}).");
                 }
 
                 if (serverReachable && !string.IsNullOrWhiteSpace(config.ServerUrl) && entry.LastSentHash != hash)
                 {
-                    if (await SendAsync(config, data))
+                    var reply = await SendAsync(config, data);
+                    switch (Decide(reply))
                     {
-                        entry.LastSentHash = hash;
-                        sent++;
+                        case AfterSend.Sent:
+                            entry.LastSentHash = hash;
+                            sent++;
+                            break;
+                        case AfterSend.SkipCharacter:
+                            refused.Add($"{name}: {reply.Error}");
+                            break;
+                        case AfterSend.StopRound:
+                            serverReachable = false;
+                            break;
                     }
-                    else serverReachable = false;
                 }
 
                 await Task.Delay(config.DelayBetweenCharactersMs);
@@ -155,8 +153,12 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
 
             SaveState(state);
             if (fetchErrors > 0) Log.Warn($"{fetchErrors} of {refs.Count} characters could not be read from pathofexile2.com.");
-            if (serverReady && !serverReachable) Log.Warn("Sending to the server stopped after the first error; retrying at the next sync.");
-            return new SyncResult(SyncStatus.Ok, refs.Count, changed, sent, fetchErrors > 0 ? $"{fetchErrors} characters unread" : null);
+            if (serverReady && !serverReachable) Log.Warn("The server stopped answering; the other characters are sent at the next sync.");
+            if (refused.Count > 0) Log.Warn($"The server refused {refused.Count} characters: {string.Join("; ", refused)}");
+            var problems = new List<string>();
+            if (fetchErrors > 0) problems.Add($"{fetchErrors} characters unread");
+            if (refused.Count > 0) problems.Add($"refused by the server: {string.Join("; ", refused)}");
+            return new SyncResult(SyncStatus.Ok, refs.Count, changed, sent, problems.Count > 0 ? string.Join(" · ", problems) : null, refused.Count);
         }
         catch (Exception ex)
         {
@@ -258,39 +260,30 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
         File.WriteAllText(Path.Combine(dir, "latest.json"), json);
     }
 
-    static async Task<bool> SendAsync(Settings config, JsonNode data)
+    static async Task<ServerReply> SendAsync(Settings config, JsonNode data)
     {
-        try
+        var payload = new JsonObject
         {
-            var payload = new JsonObject
-            {
-                ["capturedAt"] = DateTimeOffset.UtcNow.ToString("O"),
-                ["agentVersion"] = Application.ProductVersion,
-                ["character"] = data.DeepClone(),
-            };
-            using var request = new HttpRequestMessage(HttpMethod.Post, config.ServerUrl.TrimEnd('/') + "/api/snapshots")
-            {
-                Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"),
-            };
-            // Without a token, the server recognizes us by the Tailscale account.
-            if (!string.IsNullOrWhiteSpace(config.ApiToken))
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiToken);
-            using var response = await Http.SendAsync(request);
-            if (response.IsSuccessStatusCode)
-            {
-                var stored = JsonNode.Parse(await response.Content.ReadAsStringAsync())?["stored"]?.GetValue<bool>() == true;
-                Log.Info($"{data["name"]}: sent to the server ({(stored ? "new snapshot" : "already existed")}).");
-                return true;
-            }
-            Log.Warn($"Server answered {(int)response.StatusCode} for {data["name"]}" +
-                     (response.StatusCode == System.Net.HttpStatusCode.Conflict ? " (the character belongs to another friend)." : "."));
-        }
-        catch (Exception ex)
+            ["capturedAt"] = DateTimeOffset.UtcNow.ToString("O"),
+            ["agentVersion"] = Application.ProductVersion,
+            ["character"] = data.DeepClone(),
+        };
+        var reply = await ServerApi.PostJsonAsync(config, "/api/snapshots", payload, ServerApi.Default);
+        if (reply.Ok)
         {
-            Log.Warn($"Could not send {data["name"]} to the server: {ex.Message}");
+            var stored = reply.Body?["stored"] is JsonValue v && v.TryGetValue<bool>(out var s) && s;
+            Log.Info($"{data["name"]}: sent to the server ({(stored ? "new snapshot" : "already existed")}).");
         }
-        return false;
+        else Log.Warn($"Could not send {data["name"]} to the server: {reply.Error}");
+        return reply;
     }
+
+    /// <summary>
+    /// The server took it; or it refuses this character (4xx, e.g. 409: it belongs to another friend), so the others
+    /// are still sent; or it doesn't answer or fails (5xx), so the rest waits for the next sync.
+    /// </summary>
+    internal static AfterSend Decide(ServerReply reply) =>
+        reply.Ok ? AfterSend.Sent : reply.Retry ? AfterSend.StopRound : AfterSend.SkipCharacter;
 
     /// <summary>Saves locally what the page saw, so we can debug character discovery. No cookies.</summary>
     static void WriteDiscoveryDebug(List<CapturedResponse> responses, string html)
@@ -333,5 +326,5 @@ sealed partial class CharacterSync(PoeSession session, Func<Settings> settings)
     }
 
     static void SaveState(Dictionary<string, CharacterState> state) =>
-        File.WriteAllText(AppPaths.StateFile, JsonSerializer.Serialize(state, Indented));
+        AtomicFile.WriteAllText(AppPaths.StateFile, JsonSerializer.Serialize(state, Indented));
 }

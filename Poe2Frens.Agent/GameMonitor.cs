@@ -15,9 +15,11 @@ sealed class GameMonitor : IDisposable
 
     readonly Func<bool> _logFollowed;
     readonly System.Windows.Forms.Timer _lookAgain = new();
-    readonly Control _ui = new();
+    // Exited comes on a thread-pool thread; like everywhere in the agent, it's posted to the UI thread's context.
+    readonly SynchronizationContext _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
     Process? _game;
     int _quickTries;
+    bool _disposed;
 
     /// <summary>The game started (true) or closed (false).</summary>
     public event Action<bool>? Changed;
@@ -27,7 +29,6 @@ sealed class GameMonitor : IDisposable
     public GameMonitor(Func<bool> logFollowed)
     {
         _logFollowed = logFollowed;
-        _ui.CreateControl();   // Exited comes on a thread-pool thread
         _lookAgain.Tick += (_, _) => { _lookAgain.Stop(); Look(); };
     }
 
@@ -70,7 +71,7 @@ sealed class GameMonitor : IDisposable
         try
         {
             process.EnableRaisingEvents = true;
-            process.Exited += (_, _) => { if (_ui.IsHandleCreated) _ui.BeginInvoke(() => OnExited(process)); };
+            process.Exited += (_, _) => _ui.Post(_ => OnExited(process), null);
             if (process.HasExited) { process.Dispose(); Look(); return; }
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -89,7 +90,7 @@ sealed class GameMonitor : IDisposable
 
     void OnExited(Process process)
     {
-        if (!ReferenceEquals(process, _game)) return;
+        if (_disposed || !ReferenceEquals(process, _game)) return;
         _game = null;
         process.Dispose();
         Log.Info("PoE2 closed.");
@@ -106,8 +107,8 @@ sealed class GameMonitor : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _lookAgain.Dispose();
         _game?.Dispose();
-        _ui.Dispose();
     }
 }

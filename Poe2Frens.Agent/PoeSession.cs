@@ -75,14 +75,25 @@ sealed class PoeSession : IDisposable
 
     /// <summary>
     /// The my-account page loads even without a login (it's a JS app), so we check the session
-    /// directly against the API: without a login it answers 401.
+    /// directly against the API and return its HTTP status: 200 is logged in, 401/403 is not, anything else
+    /// (0 without an answer, 429 rate limited, 5xx) says nothing about the login (see <see cref="Login"/>).
     /// </summary>
-    async Task<bool> ProbeLoggedInAsync()
+    async Task<int> ProbeLoginAsync()
     {
         var (status, _, _) = await FetchAsync(LoginProbePath);
-        Log.Info($"Verificare login: HTTP {status} (token: {_authorization is not null})");
-        return status is not (401 or 403);
+        Log.Info($"Login check: HTTP {status} (token: {_authorization is not null})");
+        return status;
     }
+
+    internal enum LoginState { LoggedIn, LoggedOut, Unknown }
+
+    /// <summary>What the login probe's status says: only a 200 is a login, only a 401/403 is a missing one.</summary>
+    internal static LoginState Login(int status) => status switch
+    {
+        200 => LoginState.LoggedIn,
+        401 or 403 => LoginState.LoggedOut,
+        _ => LoginState.Unknown,
+    };
 
     const string LoginProbePath = "/internal-api/my-account/characters?realm=poe2";
 
@@ -111,7 +122,8 @@ sealed class PoeSession : IDisposable
             _probing = true;
             try
             {
-                if (await ProbeLoggedInAsync())
+                // Not a 200 (rate limited, GGG down): keep the window open and ask again at the next tick.
+                if (Login(await ProbeLoginAsync()) == LoginState.LoggedIn)
                 {
                     timer.Stop();
                     LoginCompleted?.Invoke();
@@ -127,7 +139,7 @@ sealed class PoeSession : IDisposable
 
     /// <summary>
     /// Opens the characters page and captures every /internal-api/ response the page makes.
-    /// Returns null if the user isn't logged in.
+    /// Returns null if the user isn't logged in; throws when pathofexile2.com can't say (no answer, 429, 5xx).
     /// </summary>
     public async Task<(List<CapturedResponse> Responses, string Html)?> OpenCharactersPageAsync()
     {
@@ -155,10 +167,20 @@ sealed class PoeSession : IDisposable
                 Log.Warn($"The page didn't open normally (title: '{webView.DocumentTitle}', URL: {webView.Source}).");
                 return null;
             }
-            if (!await ProbeLoggedInAsync())
+            var status = await ProbeLoginAsync();
+            switch (Login(status))
             {
-                Log.Warn("Not logged in on pathofexile2.com (the API answers 401).");
-                return null;
+                case LoginState.LoggedOut:
+                    Log.Warn($"Not logged in on pathofexile2.com (the API answers {status}).");
+                    return null;
+                case LoginState.Unknown:
+                    // Not a login problem: asking the user to log in again wouldn't help. The sync fails and is retried.
+                    throw new InvalidOperationException(status switch
+                    {
+                        0 => "pathofexile2.com didn't answer; trying again at the next sync",
+                        429 => "pathofexile2.com is rate limiting us (HTTP 429); trying again at the next sync",
+                        _ => $"pathofexile2.com answered HTTP {status}; trying again at the next sync",
+                    });
             }
             var html = await EvaluateAsync("document.documentElement.outerHTML");
             lock (_captured) return ([.. _captured], html);
@@ -180,7 +202,7 @@ sealed class PoeSession : IDisposable
         {
             var keys = await EvaluateAsync(
                 "JSON.stringify({ local: Object.keys(localStorage), session: Object.keys(sessionStorage) })");
-            Log.Info($"Storage keys: {keys}; URL: {_controller?.CoreWebView2.Source}; token capturat: {_authorization is not null}");
+            Log.Info($"Storage keys: {keys}; URL: {_controller?.CoreWebView2.Source}; token captured: {_authorization is not null}");
         }
         catch (Exception ex)
         {
