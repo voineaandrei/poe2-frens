@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The drop watcher: a small Windows service that tells the agent when a process opens one of the "(Frens)" filter's
+       sound files (ETW needs admin rights, the agent doesn't have them). See Program.cs. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Poe2Frens.DropWatcher</AssemblyName>
+    <RootNamespace>Poe2Frens.DropWatcher</RootNamespace>
+    <Version>0.1.0</Version>
+    <ApplicationIcon>..\Poe2Frens.Agent\app.ico</ApplicationIcon>
+    <!-- Trimmed when published (21 MB instead of 81). Partial: only the .NET libraries are trimmed; TraceEvent stays
+         whole, since it uses reflection on itself. -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Microsoft's library for ETW sessions (the one PerfView is built on). -->
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.1.*" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- TraceEvent's native DLLs (symbols, kernel stacks, relogging) serve PerfView's features, not a real-time session
+         on a manifest provider: ~10 MB less in the exe. -->
+    <None Remove="$(NuGetPackageRoot)microsoft.diagnostics.tracing.traceevent\*\build\native\**" />
+    <None Remove="$(NuGetPackageRoot)microsoft.diagnostics.tracing.traceevent\*\lib\netstandard2.0\TraceReloggerLib.dll" />
+    <None Remove="$(NuGetPackageRoot)microsoft.diagnostics.tracing.traceevent\*\lib\netstandard2.0\Dia2Lib.dll" />
+  </ItemGroup>
+
+</Project>

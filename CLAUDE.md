@@ -24,6 +24,11 @@ this one, in `../server`.
 - `DropFilter` rebuilds the "(Frens)" copy of the item filter when the game's settings or the filter change
   (`FileWatcher` on the game's Documents folder), after each sync (the counted items come from the server) and when
   its setting changes. It writes files only when their content changes.
+- Drops come only from the drop watcher service (`Poe2Frens.DropWatcher`, ETW, see README "Drops"); no polling of the
+  sound files. `DropWatch` reads its pipe and reconnects with `ServerApi.Backoff`; the service only talks (one JSON
+  line per message, `WatcherProtocol.cs`, compiled into both). It never updates itself: the user approves each
+  install or update (admin prompt). In a dev build, publish it next to `bin\Debug` (the `dotnet publish` line for it
+  in `publish.ps1`, with `-o` the agent's output folder), or the menu has nothing to install.
 
 ## How we read the data
 

@@ -14,6 +14,16 @@ dotnet publish $project -c Release -r win-x64 --self-contained true `
     -o $output
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# The drop watcher service, next to the agent in the same zip (the agent installs it to Program Files when the user
+# approves). Trimmed (see its csproj): ~21 MB.
+dotnet publish (Join-Path $PSScriptRoot 'Poe2Frens.DropWatcher') -c Release -r win-x64 --self-contained true `
+    -p:PublishSingleFile=true `
+    -p:IncludeNativeLibrariesForSelfExtract=true `
+    -p:DebugType=none `
+    -p:AllowedReferenceRelatedFileExtensions=none `
+    -o $output
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 $version = ([xml](Get-Content (Join-Path $project 'Poe2Frens.Agent.csproj'))).Project.PropertyGroup.Version | Select-Object -First 1
 $zip = Join-Path $PSScriptRoot "publish\Poe2Frens-$version-win-x64.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue

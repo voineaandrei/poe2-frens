@@ -13,8 +13,10 @@ sealed class TrayApp : ApplicationContext
 {
     readonly NotifyIcon _tray;
     readonly ToolStripMenuItem _statusItem;
-    readonly ToolStripMenuItem _dropItem;
+    readonly ToolStripMenuItem _dropItem, _watchItem, _watchInstallItem, _watchRemoveItem;
     readonly DropFilter _dropFilter;
+    readonly DropWatch _dropWatch = new();
+    int _dropsSeen;   // since the agent started
     readonly ToolStripMenuItem _syncItem;
     readonly ToolStripMenuItem _autostartItem;
     readonly PoeSession _session = new();
@@ -65,6 +67,15 @@ sealed class TrayApp : ApplicationContext
         _dropFilter = new DropFilter(() => _settings);
         _dropItem = new ToolStripMenuItem(_dropFilter.Status) { Enabled = false };
         _dropFilter.StatusChanged += () => _dropItem.Text = _dropFilter.Status;
+        // The drop watcher service tells the agent when the game opens one of the copy's sound files: a drop.
+        _watchItem = new ToolStripMenuItem("Drop watcher: ...") { Enabled = false };
+        _watchInstallItem = new ToolStripMenuItem("Install the drop watcher (asks for admin)...", null, async (_, _) => await RunWatcherAsync("install"));
+        _watchRemoveItem = new ToolStripMenuItem("Uninstall the drop watcher (asks for admin)...", null, async (_, _) => await RunWatcherAsync("uninstall"));
+        var dropsMenu = new ToolStripMenuItem("Drops");
+        dropsMenu.DropDownItems.AddRange([_dropItem, _watchItem, new ToolStripSeparator(), _watchInstallItem, _watchRemoveItem]);
+        _dropWatch.StateChanged += UpdateWatchMenu;
+        _dropWatch.GameOpened += OnDrop;
+        UpdateWatchMenu();
         _autostartItem = new ToolStripMenuItem("Start with Windows") { CheckOnClick = true, Checked = _settings.StartWithWindows };
         _autostartItem.CheckedChanged += (_, _) =>
         {
@@ -95,10 +106,10 @@ sealed class TrayApp : ApplicationContext
         menu.Items.AddRange(
         [
             _statusItem,
-            _dropItem,
             new ToolStripSeparator(),
             _syncItem,
             itemsMenu,
+            dropsMenu,
             new ToolStripMenuItem("Login Path of Exile 2...", null, async (_, _) => await _session.ShowLoginWindowAsync()),
             new ToolStripMenuItem("Group server...", null, async (_, _) => { if (ShowSetup()) await SyncAsync("after setting the server"); }),
             new ToolStripMenuItem("Open the data folder", null, (_, _) => OpenPath(AppPaths.Root)),
@@ -120,7 +131,8 @@ sealed class TrayApp : ApplicationContext
         _tray.DoubleClick += async (_, _) => await _session.ShowLoginWindowAsync();
         _overlay.PageFailed += message => _tray.ShowBalloonTip(6000, "PoE2 Frens", message, ToolTipIcon.Warning);
         _dropFilter.CopyNotSelected += name => _tray.ShowBalloonTip(10000, "PoE2 Frens",
-            $"Made the item filter \"{name}\": it looks and sounds like yours, and lets the group count drops. Select it once in the game's options (Game, Item Filter).",
+            $"Made the item filter \"{name}\": it looks and sounds like yours, and lets the group count drops. Select it once in the game's options (Game, Item Filter)."
+            + (DropWatch.Installed ? "" : " Then install the drop watcher (menu, Drops)."),
             ToolTipIcon.Info);
 
         _session.LoginCompleted += OnLoginCompleted;
@@ -140,6 +152,7 @@ sealed class TrayApp : ApplicationContext
         _gameLog.Start();
         _game.Start();
         _dropFilter.Start();
+        _dropWatch.Start();
 
         // First sync right after startup.
         _ = StartupAsync();
@@ -389,6 +402,59 @@ sealed class TrayApp : ApplicationContext
         _serverProblem = problem;
     }
 
+    // ---------- Drops ----------
+
+    /// <summary>The game opened one of the copy's sound files: an item the group counts dropped (or was dropped from
+    /// the inventory; both count, on trust).</summary>
+    void OnDrop(string file, DateTime atUtc)
+    {
+        var item = _dropFilter.ItemFor(file);
+        if (item is null) { Log.Info($"Drop watcher: the game opened {file}, which the filter copy doesn't use (any more)."); return; }
+        _dropsSeen++;
+        Log.Info($"Drop: {item} at {atUtc:HH:mm:ss.fff} UTC ({file}).");
+        UpdateWatchMenu();
+    }
+
+    void UpdateWatchMenu()
+    {
+        var installed = DropWatch.Installed;
+        var bundled = DropWatch.Bundled;
+        var outdated = _dropWatch.ServiceVersion is { } running && bundled is not null && bundled > running;
+        _watchItem.Text = !installed ? "Drop watcher: not installed, so drops aren't counted"
+            : !_dropWatch.Connected ? "Drop watcher: installed, but not answering"
+            : _dropWatch.ServiceError is { } error ? Truncate($"Drop watcher: {error}", 120)
+            : $"Drop watcher: on (v{_dropWatch.ServiceVersion?.ToString(3)}), {_dropsSeen} drop{(_dropsSeen == 1 ? "" : "s")} seen";
+        _watchInstallItem.Text = outdated
+            ? $"Update the drop watcher to v{bundled!.ToString(3)} (asks for admin)..."
+            : installed ? "Reinstall the drop watcher (asks for admin)..." : "Install the drop watcher (asks for admin)...";
+        _watchInstallItem.Enabled = bundled is not null;
+        _watchRemoveItem.Visible = installed;
+        if (outdated && _announcedWatcher != bundled)
+        {
+            _announcedWatcher = bundled;
+            _tray.ShowBalloonTip(8000, "PoE2 Frens", $"A new drop watcher (v{bundled!.ToString(3)}) came with this agent. Update it from the menu (Drops); Windows asks for admin.", ToolTipIcon.Info);
+        }
+    }
+
+    Version? _announcedWatcher;
+
+    /// <summary>Installs, updates or removes the service: the user approves the admin prompt.</summary>
+    async Task RunWatcherAsync(string verb)
+    {
+        _watchInstallItem.Enabled = _watchRemoveItem.Enabled = false;
+        Log.Info($"Drop watcher: {verb} (asking for admin).");
+        var problem = await DropWatch.RunAsAdminAsync(verb);
+        _watchInstallItem.Enabled = _watchRemoveItem.Enabled = true;
+        if (problem is null) Log.Info($"Drop watcher: {verb} done.");
+        else Log.Warn($"Drop watcher: {verb} failed: {problem}");
+        _tray.ShowBalloonTip(5000, "PoE2 Frens", problem is null
+                ? verb == "install" ? "The drop watcher is installed: drops are counted." : "The drop watcher is removed."
+                : $"The drop watcher's {verb} failed: {problem}",
+            problem is null ? ToolTipIcon.Info : ToolTipIcon.Warning);
+        _dropWatch.Start();
+        UpdateWatchMenu();
+    }
+
     // ---------- Item share ----------
 
     /// <summary>An event from the server: a friend's item to show, or the same item again (restart its countdown).</summary>
@@ -536,6 +602,7 @@ sealed class TrayApp : ApplicationContext
         _game.Dispose();
         _configWatcher.Dispose();
         _dropFilter.Dispose();
+        _dropWatch.Dispose();
         _feed.Stop();
         _gameLog.Stop();
         _keys.Dispose();

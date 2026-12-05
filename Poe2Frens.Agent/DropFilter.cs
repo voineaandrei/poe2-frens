@@ -43,6 +43,10 @@ sealed class DropFilter : IDisposable
 
     public DropFilter(Func<Settings> settings) => _settings = settings;
 
+    /// <summary>The item a sound file (its name, no folder) stands for, or null if it isn't one of the copy's.</summary>
+    public string? ItemFor(string fileName) =>
+        SoundFiles.FirstOrDefault(f => Path.GetFileName(f.Key).Equals(fileName, StringComparison.OrdinalIgnoreCase)).Value;
+
     public void Start()
     {
         if (Directory.Exists(GameFolder))

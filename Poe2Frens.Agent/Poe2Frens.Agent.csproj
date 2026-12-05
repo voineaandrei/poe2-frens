@@ -25,6 +25,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- What the drop watcher service and the agent say to each other: one file for both. -->
+    <Compile Include="..\Poe2Frens.DropWatcher\WatcherProtocol.cs" Link="WatcherProtocol.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Poe2Frens.Agent.Tests" />
   </ItemGroup>
 

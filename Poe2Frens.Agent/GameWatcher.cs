@@ -64,6 +64,20 @@ static class GameWatcher
         }
     }
 
+    /// <summary>True if process <paramref name="pid"/> is PoE2 (for the drop watcher, which reports process ids).</summary>
+    public static bool IsPoe2Process(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return ProcessNames.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase) && IsPoe2(ExePath(process));
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return false;   // it exited in the meantime
+        }
+    }
+
     /// <summary>PoE2's main window, if it's running and has one.</summary>
     public static IntPtr GameWindow()
     {

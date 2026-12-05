@@ -36,6 +36,26 @@ libraries, or in the usual standalone and Epic folders); set `ClientLogPath` in 
   (with the item overlay). Both are settings (the settings key, F9): "Show when a friend gets somewhere first" and
   "Send my levels, zones and passives (game log)".
 
+## Drops
+
+The group counts some drops (now Divine Orb and Orb of Alchemy; the server's admin sets the list). Two parts:
+
+- **The "(Frens)" filter.** The agent writes a copy of your item filter next to it, `<name> (Frens).filter`, and keeps
+  it up to date when yours changes. It looks and sounds the same, but each counted item plays a sound file of its own
+  (`poe2frens_divine_orb.wav`, with the same sound in it). Select the copy once in the game's options (Game, Item
+  Filter). Turn it off with `MakeDropFilter` in `config.json`.
+- **The drop watcher** (`Poe2Frens.DropWatcher.exe`, in the zip). The game opens a sound file every time it plays it,
+  so each open is a drop. Seeing which program opens a file needs admin rights (Windows' ETW), which the agent doesn't
+  have, so a small Windows service does it: install it from the tray menu (Drops, "Install the drop watcher"), and
+  approve Windows' admin prompt. It goes to `Program Files\PoE2 Frens Drop Watcher` and runs as LocalService (few rights).
+  - It looks only at file names, and passes on only the opens of `poe2frens_*.wav` files: the name, the program's id
+    and the time. Every other file open is dropped as soon as its name is seen; nothing is stored.
+  - It never touches the game, and the game never waits for it. It doesn't connect to anything: the agent reads from it.
+  - It doesn't update itself: when the agent brings a newer one, the menu offers the update (another admin prompt).
+  - Remove it from the same menu ("Uninstall the drop watcher").
+
+A drop counts whether it falls from a monster or you drop it from your inventory: both play the sound.
+
 ## Logs
 
 The log is in `%LOCALAPPDATA%\Poe2Frens\logs`, one file per day, kept for 14 days. Tokens never appear in it.
