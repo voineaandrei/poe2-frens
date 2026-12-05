@@ -10,10 +10,10 @@ namespace Poe2Frens.Agent;
 /// <summary>
 /// One thing from the game log that the server keeps. Type: "level" (Value = the level, Extra = the class),
 /// "death" (Value = the area code, Extra = the area name), "zone" (Value = the area code, Extra = its name,
-/// Number = the area level), "passive" (Value = the passive id, Extra = its name, Number = 1 allocated, 0 removed).
-/// At is UTC.
+/// Number = the area level, Seed = the area's seed: the same map entered again has the same one), "passive"
+/// (Value = the passive id, Extra = its name, Number = 1 allocated, 0 removed). At is UTC.
 /// </summary>
-sealed record LogEvent(string Character, string Type, string At, string Value, string? Extra, int Number);
+sealed record LogEvent(string Character, string Type, string At, string Value, string? Extra, int Number, string? Seed = null);
 
 /// <summary>
 /// Follows the game's Client.txt and sends the server what matters: levels, deaths, zones entered and passive points.
@@ -366,6 +366,7 @@ sealed class PendingZone
 {
     public string Code { get; set; } = "";
     public int Level { get; set; }
+    public string? Seed { get; set; }
     public string? Name { get; set; }
     public string At { get; set; } = "";
     public string? Character { get; set; }
@@ -385,7 +386,7 @@ sealed partial class ClientLogParser(ParserState state)
 
     [GeneratedRegex(@"^: (\S+) \(([^)]+)\) is now level (\d+)$")] private static partial Regex LevelUp();
     [GeneratedRegex(@"^: (\S+) has been slain\.$")] private static partial Regex Death();
-    [GeneratedRegex("^Generating level (\\d+) area \"([^\"]+)\"")] private static partial Regex Generating();
+    [GeneratedRegex("^Generating level (\\d+) area \"([^\"]+)\"(?: with seed (\\d+))?")] private static partial Regex Generating();
     [GeneratedRegex(@"^\[SCENE\] Set Source \[(.+)\]$")] private static partial Regex Scene();
     [GeneratedRegex(@"^Character (\S+) has .*build of path")] private static partial Regex Playing();
     [GeneratedRegex(@"^Successfully (allocated|unallocated) passive skill id: ([^,]+), name: (.*)$")] private static partial Regex Passive();
@@ -405,7 +406,11 @@ sealed partial class ClientLogParser(ParserState state)
         if ((m = Generating().Match(body)).Success)
         {
             CloseZone(events);
-            State.Zone = new PendingZone { Code = m.Groups[2].Value, Level = int.Parse(m.Groups[1].Value), At = at };
+            State.Zone = new PendingZone
+            {
+                Code = m.Groups[2].Value, Level = int.Parse(m.Groups[1].Value), At = at,
+                Seed = m.Groups[3].Success ? m.Groups[3].Value : null,
+            };
             State.AreaCode = State.Zone.Code;
             State.AreaName = null;
         }
@@ -503,7 +508,7 @@ sealed partial class ClientLogParser(ParserState state)
     {
         if (State.Zone is not { } zone) return;
         State.Zone = null;
-        var e = new LogEvent("", "zone", zone.At, zone.Code, zone.Name, zone.Level);
+        var e = new LogEvent("", "zone", zone.At, zone.Code, zone.Name, zone.Level, zone.Seed);
         if (zone.Character is { } name) events.Add(e with { Character = name });
         else Add(events, e);
     }

@@ -75,7 +75,7 @@ public class ClientLogParserTests
         EnterZone("MapVaalCity", 80, "Vaal City", Me);
 
         var e = Assert.Single(_events);
-        Assert.Equal(new LogEvent(Me, "zone", Utc(0), "MapVaalCity", "Vaal City", 80), e);
+        Assert.Equal(new LogEvent(Me, "zone", Utc(0), "MapVaalCity", "Vaal City", 80, "12345"), e);   // the seed tells maps apart
     }
 
     [Fact]
