@@ -14,13 +14,16 @@ this one, in `../server`.
 
 ## When the agent acts (no fixed tick)
 
-- config.json is read once at startup and kept in memory; `ConfigWatcher` reloads it when the file is edited by hand.
+- config.json is read once at startup and kept in memory; `FileWatcher` reloads it when the file is edited by hand.
 - `GameMonitor`: the game's start comes from Client.txt (`***** LOG FILE OPENING *****`), its end from Windows (the
   process's Exited event). Only without a game log does it look for the game, once a minute.
 - `TrayApp` has one alarm (one-shot timer) per job: the periodic sync, the sync 30 s after the game closes, the sync
   after a level-up or passive change (from the game log, at most every 3 minutes), the update check (6 h). Don't add a
   polling loop for these.
 - Client.txt itself is still read every 2 s: the game keeps it open, and Windows doesn't reliably report its appends.
+- `DropFilter` rebuilds the "(Frens)" copy of the item filter when the game's settings or the filter change
+  (`FileWatcher` on the game's Documents folder), after each sync (the counted items come from the server) and when
+  its setting changes. It writes files only when their content changes.
 
 ## How we read the data
 

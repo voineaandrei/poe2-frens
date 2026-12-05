@@ -13,6 +13,8 @@ sealed class TrayApp : ApplicationContext
 {
     readonly NotifyIcon _tray;
     readonly ToolStripMenuItem _statusItem;
+    readonly ToolStripMenuItem _dropItem;
+    readonly DropFilter _dropFilter;
     readonly ToolStripMenuItem _syncItem;
     readonly ToolStripMenuItem _autostartItem;
     readonly PoeSession _session = new();
@@ -33,9 +35,9 @@ sealed class TrayApp : ApplicationContext
     SettingsForm? _settingsForm;                 // the item share settings, while open
     bool _keysPaused;                            // a new key is being chosen in the settings: the keys don't act
 
-    // Read once at startup and kept in memory; ConfigWatcher reloads it when config.json is edited by hand.
+    // Read once at startup and kept in memory; FileWatcher reloads it when config.json is edited by hand.
     Settings _settings = Settings.Load();
-    readonly ConfigWatcher _configWatcher;
+    readonly FileWatcher _configWatcher;
     bool _applyingSettings;
     DateTime _lastSyncUtc = DateTime.MinValue;
     bool _syncing;
@@ -59,6 +61,10 @@ sealed class TrayApp : ApplicationContext
         _announcedName = _settings.FriendName;
 
         _statusItem = new ToolStripMenuItem("Not synced yet") { Enabled = false };
+        // The "(Frens)" copy of the item filter, which lets the agent know when a counted item (e.g. Divine Orb) drops.
+        _dropFilter = new DropFilter(() => _settings);
+        _dropItem = new ToolStripMenuItem(_dropFilter.Status) { Enabled = false };
+        _dropFilter.StatusChanged += () => _dropItem.Text = _dropFilter.Status;
         _autostartItem = new ToolStripMenuItem("Start with Windows") { CheckOnClick = true, Checked = _settings.StartWithWindows };
         _autostartItem.CheckedChanged += (_, _) =>
         {
@@ -89,6 +95,7 @@ sealed class TrayApp : ApplicationContext
         menu.Items.AddRange(
         [
             _statusItem,
+            _dropItem,
             new ToolStripSeparator(),
             _syncItem,
             itemsMenu,
@@ -112,9 +119,13 @@ sealed class TrayApp : ApplicationContext
         };
         _tray.DoubleClick += async (_, _) => await _session.ShowLoginWindowAsync();
         _overlay.PageFailed += message => _tray.ShowBalloonTip(6000, "PoE2 Frens", message, ToolTipIcon.Warning);
+        _dropFilter.CopyNotSelected += name => _tray.ShowBalloonTip(10000, "PoE2 Frens",
+            $"Made the item filter \"{name}\": it looks and sounds like yours, and lets the group count drops. Select it once in the game's options (Game, Item Filter).",
+            ToolTipIcon.Info);
 
         _session.LoginCompleted += OnLoginCompleted;
-        _configWatcher = new ConfigWatcher(OnConfigFileChanged);
+        Directory.CreateDirectory(AppPaths.Root);
+        _configWatcher = new FileWatcher(AppPaths.Root, [Path.GetFileName(AppPaths.ConfigFile)], OnConfigFileChanged);
         RegisterKeys();
         _feed.Start();
 
@@ -128,6 +139,7 @@ sealed class TrayApp : ApplicationContext
         _gameLog.CharacterChanged += () => _ui.Post(_ => OnCharacterChanged(), null);
         _gameLog.Start();
         _game.Start();
+        _dropFilter.Start();
 
         // First sync right after startup.
         _ = StartupAsync();
@@ -206,6 +218,7 @@ sealed class TrayApp : ApplicationContext
         _settingsForm?.Reload();
         SchedulePeriodicSync();   // the intervals may have changed
         _game.Recheck();          // the game log may have been turned on or off
+        _ = _dropFilter.RefreshAsync("settings changed");   // it may have been turned on or off
     }
 
     bool ShowSetup()
@@ -299,6 +312,7 @@ sealed class TrayApp : ApplicationContext
                 case SyncStatus.Ok:
                     _statusItem.Text = $"Last sync {DateTime.Now:HH:mm}: {result.Characters} characters, {result.Changed} changed";
                     Log.Info($"Done in {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Characters} characters, {result.Changed} changed, {result.Sent} sent.");
+                    _ = _dropFilter.RefreshAsync("after a sync", fetchItems: true);   // the counted items may have changed
                     break;
                 case SyncStatus.NeedsLogin:
                     _statusItem.Text = "You need to log in";
@@ -521,6 +535,7 @@ sealed class TrayApp : ApplicationContext
         foreach (var alarm in new[] { _periodicSync, _afterGameSync, _changedSync, _updateCheck }) alarm.Dispose();
         _game.Dispose();
         _configWatcher.Dispose();
+        _dropFilter.Dispose();
         _feed.Stop();
         _gameLog.Stop();
         _keys.Dispose();

@@ -20,8 +20,9 @@ enum ServerOutcome
 }
 
 /// <summary>The answer of the group server: the outcome, the HTTP status (0 without an answer), the JSON body and,
-/// when it failed, why (the server's own <c>error</c> text when it gives one).</summary>
-sealed record ServerReply(ServerOutcome Outcome, int Status, JsonNode? Body, string? Error)
+/// when it failed, why (the server's own <c>error</c> text when it gives one). <see cref="Bytes"/> is the body as it came,
+/// only for <see cref="ServerApi.GetBytesAsync"/> (a sound file, not JSON).</summary>
+sealed record ServerReply(ServerOutcome Outcome, int Status, JsonNode? Body, string? Error, byte[]? Bytes = null)
 {
     public bool Ok => Outcome == ServerOutcome.Ok;
 
@@ -56,6 +57,10 @@ static class ServerApi
     public static Task<ServerReply> GetAsync(string baseUrl, string path, string? token, TimeSpan timeout, CancellationToken cancel = default) =>
         SendAsync(new HttpRequestMessage(HttpMethod.Get, Url(baseUrl, path)), token, timeout, cancel);
 
+    /// <summary>A GET for a file (e.g. a sound): on success the body is in <see cref="ServerReply.Bytes"/>.</summary>
+    public static Task<ServerReply> GetBytesAsync(Settings settings, string path, TimeSpan timeout, CancellationToken cancel = default) =>
+        SendAsync(new HttpRequestMessage(HttpMethod.Get, Url(settings.ServerUrl, path)), settings.ApiToken, timeout, cancel, bytes: true);
+
     /// <summary>A POST with <paramref name="payload"/> as JSON (camelCase property names).</summary>
     public static Task<ServerReply> PostJsonAsync(Settings settings, string path, object payload, TimeSpan timeout, CancellationToken cancel = default) =>
         SendAsync(new HttpRequestMessage(HttpMethod.Post, Url(settings.ServerUrl, path))
@@ -86,7 +91,7 @@ static class ServerApi
 
     static string Url(string baseUrl, string path) => baseUrl.TrimEnd('/') + path;
 
-    static async Task<ServerReply> SendAsync(HttpRequestMessage request, string? token, TimeSpan timeout, CancellationToken cancel)
+    static async Task<ServerReply> SendAsync(HttpRequestMessage request, string? token, TimeSpan timeout, CancellationToken cancel, bool bytes = false)
     {
         using (request)
         {
@@ -100,6 +105,8 @@ static class ServerApi
             {
                 using var response = await Http.SendAsync(request, timer.Token);
                 var status = (int)response.StatusCode;
+                if (bytes && response.IsSuccessStatusCode)
+                    return new ServerReply(ServerOutcome.Ok, status, null, null, await response.Content.ReadAsByteArrayAsync(timer.Token));
                 var body = TryParse(await response.Content.ReadAsStringAsync(timer.Token));
                 if (response.IsSuccessStatusCode) return new ServerReply(ServerOutcome.Ok, status, body, null);
                 var error = body is JsonObject o && o["error"] is JsonValue e && e.TryGetValue<string>(out var text) ? text : $"HTTP {status}";

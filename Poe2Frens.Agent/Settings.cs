@@ -25,6 +25,7 @@ sealed class Settings
     public bool ReadGameLog { get; set; } = true;
     public bool ShowFirsts { get; set; } = true;
     public string ClientLogPath { get; set; } = "";
+    public bool MakeDropFilter { get; set; } = true;
 
     /// <summary>
     /// The comments written above each setting in config.json, in file order.
@@ -96,6 +97,11 @@ sealed class Settings
         (nameof(ClientLogPath), [
             "Where the game's Client.txt is. Empty = the agent finds it (next to the running game, or in Steam's folders).",
         ], s => s.ClientLogPath),
+        (nameof(MakeDropFilter), [
+            "true = the agent writes a copy of your item filter, \"<name> (Frens).filter\", next to it. It looks and sounds",
+            "the same, but the items the group counts (e.g. Divine Orb) play a sound file of their own, so the agent knows",
+            "what dropped. Select the copy once in the game's options. It's rebuilt when your filter changes.",
+        ], s => s.MakeDropFilter),
     ];
 
     // Non-ASCII characters and quotes stay readable in the file (it's local only, never in a web page).
