@@ -3,7 +3,7 @@
 A Windows tray app that keeps your Path of Exile 2 characters up to date on your friend group's site.
 
 - Your characters (gear, passive tree, skills, stats) reach the site from [poe.ninja](https://poe.ninja): the group
-  server reads them there by your PoE account name, which you give to whoever runs the server. No login in the agent.
+  server reads them there by your PoE account name, which you enter in the agent once. No login in the agent.
 - The agent checks in with the group server while you play (every 10 minutes), over the private Tailscale network.
 - It follows the game's log (`Client.txt`) for your levels, deaths, zones and passive points: the site draws your
   passive tree and shows who got where first. See [Game log](#game-log).
@@ -13,7 +13,9 @@ A Windows tray app that keeps your Path of Exile 2 characters up to date on your
 1. Install [Tailscale](https://tailscale.com/download) and accept the share invite from whoever runs the server.
 2. Download `Poe2Frens-<version>-win-x64.zip` from [Releases](../../releases), unzip it and run `Poe2Frens.exe`.
    No .NET install needed. If Windows SmartScreen warns you: "More info" → "Run anyway".
-3. Send whoever runs the server your PoE account name (`Name#1234`, as on poe.ninja or pathofexile2.com).
+3. Enter your PoE account (`Name#1234`, as pathofexile.com shows it under My Account): click the balloon the agent
+   shows, or tray menu → "Group server and PoE account...". It's the `PoeAccount` setting in `config.json`. Your
+   characters show up on the site within a minute, if they're public on pathofexile.com (My Account → Privacy).
 
 That's it. The agent finds the server through Tailscale by itself, and the server recognizes you by your Tailscale account.
 It starts with Windows (you can turn that off from the tray menu).

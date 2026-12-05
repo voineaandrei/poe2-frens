@@ -9,7 +9,17 @@ sealed record SyncResult(SyncStatus Status, int Characters = 0, string? Error = 
 {
     /// <summary>Null if the server answered normally (or isn't configured); otherwise, what's wrong, for the user.</summary>
     public string? ServerProblem { get; init; }
+
+    /// <summary>What happened to the PoE account setting this round, for the user (null: nothing new).</summary>
+    public string? AccountMessage { get; init; }
+    public bool AccountProblem { get; init; }
 }
+
+/// <summary>
+/// The PoE account step of a sync: <paramref name="Fill"/> = the server's account, for an empty setting;
+/// <paramref name="Sent"/> = the server took the setting's account.
+/// </summary>
+sealed record AccountStep(string? Fill = null, bool Sent = false, string? Message = null, bool Problem = false);
 
 sealed class CharacterState
 {
@@ -32,26 +42,73 @@ sealed class CharacterSync(Func<Settings> settings)
         if (await ServerLink.EnsureAsync(config) is { } problem)
             return new SyncResult(SyncStatus.Failed, Error: problem) { ServerProblem = problem };
 
-        var result = await FetchCharactersAsync(config);
+        var (result, serverAccount) = await FetchCharactersAsync(config);
+        if (result.Status != SyncStatus.Failed)
+        {
+            var account = await SyncPoeAccountAsync(config, serverAccount);
+            if (account.Fill is { } fill)
+            {
+                config.PoeAccount = fill;   // set by the admin: shown in the settings too
+                config.Save();
+            }
+            // Sent: the server now reads the characters from poe.ninja (at once); their names come next round.
+            result = result with
+            {
+                Status = account.Sent ? SyncStatus.Ok : result.Status,
+                AccountMessage = account.Message,
+                AccountProblem = account.Problem,
+            };
+        }
         var (serverProblem, sendLogs) = await ReportSyncAsync(config, result);
         if (sendLogs) await LogUpload.SendAsync(config, "requested by the admin");
         return result with { ServerProblem = serverProblem ?? result.ServerProblem };
     }
 
-    /// <summary>The account's characters, from the server; their names are saved for the game log.</summary>
-    static async Task<SyncResult> FetchCharactersAsync(Settings config)
+    /// <summary>The account's characters, from the server; their names are saved for the game log. Also the PoE account the server has.</summary>
+    static async Task<(SyncResult Result, string? PoeAccount)> FetchCharactersAsync(Settings config)
     {
         var reply = await ServerApi.GetAsync(config, "/api/my-characters", ServerApi.Default);
         if (!reply.Ok)
         {
             Log.Warn($"Could not get the characters from the server: {reply.Error}");
-            return new SyncResult(SyncStatus.Failed, Error: reply.Error) { ServerProblem = Problem(reply) };
+            return (new SyncResult(SyncStatus.Failed, Error: reply.Error) { ServerProblem = Problem(reply) }, null);
         }
 
         var characters = Read(reply.Body);
         if (characters.Count > 0) SaveState(characters);
-        var hasAccount = reply.Body?["poeAccount"] is JsonValue v && v.TryGetValue<string>(out var account) && account.Length > 0;
-        return new SyncResult(hasAccount ? SyncStatus.Ok : SyncStatus.NoPoeAccount, characters.Count);
+        var account = reply.Body?["poeAccount"] is JsonValue v && v.TryGetValue<string>(out var text) && text.Length > 0 ? text : null;
+        return (new SyncResult(account is null ? SyncStatus.NoPoeAccount : SyncStatus.Ok, characters.Count), account);
+    }
+
+    /// <summary>"Name#1234", as PoE and poe.ninja show an account (the server checks it the same way).</summary>
+    internal static bool IsPoeAccount(string? account) =>
+        account is not null && System.Text.RegularExpressions.Regex.IsMatch(account.Trim(), @"^[^#\s/]{2,}#\d{4}$");
+
+    /// <summary>
+    /// The setting and the server's account: an empty setting takes the server's (the admin set it); a different one goes
+    /// to the server, which reads the characters from poe.ninja with it from then on.
+    /// </summary>
+    internal static async Task<AccountStep> SyncPoeAccountAsync(Settings config, string? serverAccount)
+    {
+        var mine = config.PoeAccount.Trim();
+        if (mine.Length == 0) return serverAccount is { Length: > 0 } ? new AccountStep(Fill: serverAccount) : new AccountStep();
+        if (string.Equals(mine, serverAccount, StringComparison.OrdinalIgnoreCase)) return new AccountStep();
+        if (!IsPoeAccount(mine))
+            return new AccountStep(Message: $"\"{mine}\" isn't a PoE account: write it as Name#1234, as on pathofexile.com.", Problem: true);
+
+        var reply = await ServerApi.PostJsonAsync(config, "/api/my-poe-account", new { poeAccount = mine }, ServerApi.Default);
+        if (reply.Retry) return new AccountStep();   // the server will get it next round
+        if (!reply.Ok)
+        {
+            Log.Warn($"The server refused the PoE account {mine}: {reply.Error}");
+            return new AccountStep(Message: $"The server didn't take your PoE account: {reply.Error}", Problem: true);
+        }
+        Log.Info($"PoE account {mine} sent to the server.");
+        var found = reply.Body?["characters"] is JsonValue c && c.TryGetValue<int>(out var count) ? count : (int?)null;
+        return found == 0
+            ? new AccountStep(Sent: true, Problem: true, Message:
+                $"poe.ninja shows no characters for {mine}. Check the name, and that your characters are public on pathofexile.com (My Account, Privacy).")
+            : new AccountStep(Sent: true, Message: $"Your characters now come to the site from poe.ninja ({mine}).");
     }
 
     /// <summary>The server's list, by id: <c>{ characters: [{ id, name, league, level }] }</c>.</summary>

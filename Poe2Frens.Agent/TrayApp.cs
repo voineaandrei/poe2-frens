@@ -51,6 +51,8 @@ sealed class TrayApp : ApplicationContext
     bool _updating;
     Version? _announcedUpdate;   // with AutoUpdate off, each new version is announced once
     bool _announcedNoAccount;    // the server has no PoE account for us: said once
+    string? _accountMessage;     // the last word about the PoE account setting (each one said once)
+    const string AccountBalloon = "PoE2 Frens: PoE account";   // its balloons open the setup window when clicked
 
     static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(6);
     static readonly TimeSpan UpdateRetryInterval = TimeSpan.FromHours(1);
@@ -113,7 +115,7 @@ sealed class TrayApp : ApplicationContext
             itemsMenu,
             dropsMenu,
             new ToolStripMenuItem("Open the site", null, (_, _) => OpenSite()),
-            new ToolStripMenuItem("Group server...", null, async (_, _) => { if (ShowSetup()) await SyncAsync("after setting the server"); }),
+            new ToolStripMenuItem("Group server and PoE account...", null, async (_, _) => await SetupAndSyncAsync()),
             new ToolStripMenuItem("Open the data folder", null, (_, _) => OpenPath(AppPaths.Root)),
             new ToolStripMenuItem("Send logs to the server", null, async (_, _) => await SendLogsAsync()),
             new ToolStripMenuItem($"Check for updates (you have v{Updater.Current.ToString(3)})", null, async (_, _) => await CheckForUpdateAsync(manual: true)),
@@ -131,6 +133,7 @@ sealed class TrayApp : ApplicationContext
             Visible = true,
         };
         _tray.DoubleClick += (_, _) => OpenSite();
+        _tray.BalloonTipClicked += async (_, _) => { if (_tray.BalloonTipTitle == AccountBalloon) await SetupAndSyncAsync(); };
         _overlay.PageFailed += message => _tray.ShowBalloonTip(6000, "PoE2 Frens", message, ToolTipIcon.Warning);
         _dropFilter.CopyNotSelected += name => _tray.ShowBalloonTip(10000, "PoE2 Frens",
             $"Made the item filter \"{name}\": it looks and sounds like yours, and lets the group count drops. Select it once in the game's options (Game, Item Filter)."
@@ -218,6 +221,7 @@ sealed class TrayApp : ApplicationContext
     void OnConfigFileChanged()
     {
         if (Settings.TryReload() is not { } fresh) return;
+        var accountChanged = fresh.PoeAccount.Trim().Length > 0 && !string.Equals(fresh.PoeAccount.Trim(), _settings.PoeAccount.Trim(), StringComparison.OrdinalIgnoreCase);
         _settings = fresh;
         Log.Info("config.json changed: settings reloaded.");
         _applyingSettings = true;
@@ -233,6 +237,7 @@ sealed class TrayApp : ApplicationContext
         SchedulePeriodicSync();   // the intervals may have changed
         _game.Recheck();          // the game log may have been turned on or off
         _ = _dropFilter.RefreshAsync("settings changed");   // it may have been turned on or off
+        if (accountChanged) _ = SyncAsync("the PoE account changed");   // the server reads the characters with it
     }
 
     bool ShowSetup()
@@ -240,6 +245,11 @@ sealed class TrayApp : ApplicationContext
         using var form = new SetupForm(_settings);
         var ok = form.ShowDialog() == DialogResult.OK;
         return ok;
+    }
+
+    async Task SetupAndSyncAsync()
+    {
+        if (ShowSetup()) await SyncAsync("after the setup window");
     }
 
     /// <summary>
@@ -321,12 +331,12 @@ sealed class TrayApp : ApplicationContext
                     _ = SendDropsAsync();   // the server is there: whatever waits goes now
                     break;
                 case SyncStatus.NoPoeAccount:
-                    // The server reads the characters from poe.ninja by the PoE account, which the admin sets.
-                    _statusItem.Text = "Your characters aren't on the site yet: ask the admin";
-                    Log.Warn("The server has no PoE account for us: the admin sets it (poe-account), then the characters come from poe.ninja.");
-                    if (!_announcedNoAccount)
-                        _tray.ShowBalloonTip(8000, "PoE2 Frens",
-                            "Your characters come to the site from poe.ninja. Send the admin your PoE account name (Name#1234).", ToolTipIcon.Info);
+                    // The server reads the characters from poe.ninja by the PoE account: the setting, sent each round.
+                    _statusItem.Text = "Your characters aren't on the site yet: set your PoE account";
+                    Log.Warn("No PoE account yet: set it in 'Group server and PoE account...' (or PoeAccount in config.json).");
+                    if (!_announcedNoAccount && result.AccountMessage is null)
+                        _tray.ShowBalloonTip(10000, AccountBalloon,
+                            "Your characters come to the site from poe.ninja. Click here to enter your PoE account (Name#1234).", ToolTipIcon.Info);
                     _announcedNoAccount = true;
                     _ = _dropFilter.RefreshAsync("after a sync", fetchItems: true);
                     _ = SendDropsAsync();
@@ -336,6 +346,9 @@ sealed class TrayApp : ApplicationContext
                     Log.Warn($"Sync failed after {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Error}");
                     break;
             }
+            if (result.AccountMessage is { } message && message != _accountMessage)
+                _tray.ShowBalloonTip(10000, AccountBalloon, message, result.AccountProblem ? ToolTipIcon.Warning : ToolTipIcon.Info);
+            if (result.AccountMessage is not null) _accountMessage = result.AccountMessage;
             UpdateServerStatus(result.ServerProblem);
         }
         catch (Exception ex)

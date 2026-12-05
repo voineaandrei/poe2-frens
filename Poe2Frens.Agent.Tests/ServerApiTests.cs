@@ -114,6 +114,78 @@ public sealed class ServerApiTests : IDisposable
         Assert.Equal("Shooter", characters["a1"].Name);
         Assert.Empty(CharacterSync.Read(null));
     }
+
+    static Settings WithAccount(string account) => new() { ServerUrl = "http://server.test/", ApiToken = "test-token", PoeAccount = account };
+
+    [Fact]
+    public async Task PoeAccount_EmptySetting_TakesTheServers_WithoutARequest()
+    {
+        var fake = Answer(HttpStatusCode.OK, "{}");
+        var step = await CharacterSync.SyncPoeAccountAsync(WithAccount(""), "Someone#1234");
+        Assert.Equal(new AccountStep(Fill: "Someone#1234"), step);
+        Assert.Null(fake.Last);
+    }
+
+    [Fact]
+    public async Task PoeAccount_SameAsTheServers_SendsNothing()
+    {
+        var fake = Answer(HttpStatusCode.OK, "{}");
+        Assert.Equal(new AccountStep(), await CharacterSync.SyncPoeAccountAsync(WithAccount(" someone#1234 "), "Someone#1234"));
+        Assert.Null(fake.Last);
+    }
+
+    [Fact]
+    public async Task PoeAccount_New_GoesToTheServer()
+    {
+        var fake = Answer(HttpStatusCode.OK, """{"poeAccount":"Someone#1234","characters":3}""");
+        var step = await CharacterSync.SyncPoeAccountAsync(WithAccount("Someone#1234"), null);
+        Assert.True(step.Sent);
+        Assert.False(step.Problem);
+        Assert.Equal("http://server.test/api/my-poe-account", fake.Last!.RequestUri!.ToString());
+        Assert.Contains("\"poeAccount\":\"Someone#1234\"", fake.LastBody);
+    }
+
+    [Fact]
+    public async Task PoeAccount_WithoutCharactersOnPoeNinja_IsSent_ButSaysSo()
+    {
+        Answer(HttpStatusCode.OK, """{"poeAccount":"Someone#1234","characters":0}""");
+        var step = await CharacterSync.SyncPoeAccountAsync(WithAccount("Someone#1234"), null);
+        Assert.True(step.Sent);
+        Assert.True(step.Problem);
+        Assert.Contains("public", step.Message);
+    }
+
+    [Fact]
+    public async Task PoeAccount_Refused_SaysTheServersReason()
+    {
+        Answer(HttpStatusCode.Conflict, """{"error":"The PoE account Someone#1234 is already Mihai's on the site"}""");
+        var step = await CharacterSync.SyncPoeAccountAsync(WithAccount("Someone#1234"), "Other#0001");
+        Assert.False(step.Sent);
+        Assert.True(step.Problem);
+        Assert.Contains("already Mihai's", step.Message);
+    }
+
+    [Fact]
+    public async Task PoeAccount_ServerDown_TriesAgainNextRound()
+    {
+        ServerApi.Http = new HttpClient(new FakeServer((_, _) => throw new HttpRequestException("down"))) { Timeout = Timeout.InfiniteTimeSpan };
+        Assert.Equal(new AccountStep(), await CharacterSync.SyncPoeAccountAsync(WithAccount("Someone#1234"), null));
+    }
+
+    [Theory]
+    [InlineData("Someone#1234", true)]
+    [InlineData(" Someone#1234 ", true)]
+    [InlineData("Someone", false)]
+    [InlineData("Some one#1234", false)]
+    [InlineData("Someone#12", false)]
+    public async Task PoeAccount_NotNameAndNumber_IsNeverSent(string account, bool valid)
+    {
+        var fake = Answer(HttpStatusCode.OK, """{"characters":1}""");
+        Assert.Equal(valid, CharacterSync.IsPoeAccount(account));
+        var step = await CharacterSync.SyncPoeAccountAsync(WithAccount(account), null);
+        Assert.Equal(valid, fake.Last is not null);
+        Assert.Equal(!valid, step.Problem);
+    }
 }
 
 public sealed class BackoffTests

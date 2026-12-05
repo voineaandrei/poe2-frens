@@ -37,7 +37,8 @@ this one, in `../server`.
 
 - Characters come from poe.ninja, read by the server (its README, "Characters from poe.ninja"). The agent's sync
   (`CharacterSync`) only asks the server for the account's characters (`/api/my-characters`, to know their names in the
-  game log), reports that it's alive (`/api/sync`) and sends the logs when the admin asks. No request to
+  game log), sends the `PoeAccount` setting when the server's differs (`/api/my-poe-account`; an empty setting takes
+  the server's), reports that it's alive (`/api/sync`) and sends the logs when the admin asks. No request to
   pathofexile2.com, and no scraping.
 - The game's `Client.txt` (`ClientLog.cs`) gives levels, deaths, zones and passives. Only parsed events leave the PC:
   never chat (lines whose text starts with `@ # $ & %`), other players' names or server addresses. A level-up or death

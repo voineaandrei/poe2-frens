@@ -9,6 +9,7 @@ sealed class Settings
     public string ServerUrl { get; set; } = "";
     public string ApiToken { get; set; } = "";
     public string FriendName { get; set; } = "";
+    public string PoeAccount { get; set; } = "";
     public bool StartWithWindows { get; set; } = true;
     public int GameRunningIntervalMinutes { get; set; } = 10;
     public int IdleIntervalMinutes { get; set; } = 0;
@@ -43,6 +44,10 @@ sealed class Settings
         (nameof(FriendName), [
             "Your name on the site. The agent fills it in from the server's answer; changing it here does nothing.",
         ], s => s.FriendName),
+        (nameof(PoeAccount), [
+            "Your Path of Exile account, as Name#1234 (pathofexile.com shows it under My Account; so does poe.ninja).",
+            "The group server reads your characters from poe.ninja with it. Easier from 'Group server and PoE account...'.",
+        ], s => s.PoeAccount),
         (nameof(StartWithWindows), [
             "true = the agent starts with Windows. Easier from the 'Start with Windows' item in the menu;",
             "changed here, it applies the next time the agent starts.",
