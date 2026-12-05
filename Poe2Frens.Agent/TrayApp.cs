@@ -16,14 +16,17 @@ sealed class TrayApp : ApplicationContext
     readonly ToolStripMenuItem _dropItem, _watchItem, _watchInstallItem, _watchRemoveItem;
     readonly DropFilter _dropFilter;
     readonly DropWatch _dropWatch = new();
+    readonly DropQueue _dropQueue = new();   // drops.json: the drops the server doesn't have yet
     int _dropsSeen;   // since the agent started
+    int _dropUploadFailures;
+    bool _sendingDrops;
     readonly ToolStripMenuItem _syncItem;
     readonly ToolStripMenuItem _autostartItem;
     readonly PoeSession _session = new();
     readonly CharacterSync _sync;
     readonly GameMonitor _game;
     // One alarm per job; each is set for when its job is due, then set again.
-    readonly System.Windows.Forms.Timer _periodicSync = new(), _afterGameSync = new(), _changedSync = new(), _updateCheck = new();
+    readonly System.Windows.Forms.Timer _periodicSync = new(), _afterGameSync = new(), _changedSync = new(), _updateCheck = new(), _dropsUpload = new();
     readonly ItemOverlay _overlay;
     readonly ItemFeed _feed;
     readonly ClientLog _gameLog;
@@ -55,6 +58,8 @@ sealed class TrayApp : ApplicationContext
     static readonly TimeSpan ChangedDelay = TimeSpan.FromSeconds(60);      // a level-up brings passives soon after: one sync for both
     static readonly TimeSpan MinBetweenSyncs = TimeSpan.FromMinutes(3);    // gentle with pathofexile2.com while levelling fast
     static readonly TimeSpan BusyRetry = TimeSpan.FromMinutes(1);
+    static readonly TimeSpan DropsDelay = TimeSpan.FromSeconds(30);        // a burst of drops goes in one request
+    static readonly TimeSpan DropsRetryMax = TimeSpan.FromMinutes(10);
 
     public TrayApp(Version? updatedFrom)
     {
@@ -147,6 +152,7 @@ sealed class TrayApp : ApplicationContext
         _afterGameSync.Tick += (_, _) => Due(_afterGameSync, "game closed");
         _changedSync.Tick += (_, _) => Due(_changedSync, "level or passives changed (game log)");
         _updateCheck.Tick += async (_, _) => { _updateCheck.Stop(); await CheckForUpdateAsync(manual: false); };
+        _dropsUpload.Tick += async (_, _) => { _dropsUpload.Stop(); await SendDropsAsync(); };
         _gameLog.GameStarted += () => _ui.Post(_ => _game.LogSaysStarted(), null);
         _gameLog.CharacterChanged += () => _ui.Post(_ => OnCharacterChanged(), null);
         _gameLog.Start();
@@ -326,6 +332,7 @@ sealed class TrayApp : ApplicationContext
                     _statusItem.Text = $"Last sync {DateTime.Now:HH:mm}: {result.Characters} characters, {result.Changed} changed";
                     Log.Info($"Done in {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Characters} characters, {result.Changed} changed, {result.Sent} sent.");
                     _ = _dropFilter.RefreshAsync("after a sync", fetchItems: true);   // the counted items may have changed
+                    _ = SendDropsAsync();   // the server is there: whatever waits goes now
                     break;
                 case SyncStatus.NeedsLogin:
                     _statusItem.Text = "You need to log in";
@@ -411,8 +418,45 @@ sealed class TrayApp : ApplicationContext
         var item = _dropFilter.ItemFor(file);
         if (item is null) { Log.Info($"Drop watcher: the game opened {file}, which the filter copy doesn't use (any more)."); return; }
         _dropsSeen++;
-        Log.Info($"Drop: {item} at {atUtc:HH:mm:ss.fff} UTC ({file}).");
+        var place = _gameLog.Place;
+        Log.Info($"Drop: {item} at {atUtc:HH:mm:ss.fff} UTC ({file}), {place?.AreaName ?? place?.Area ?? "zone unknown"}.");
+        _dropQueue.Add(DropQueue.New(item, atUtc, place));
+        if (!_dropsUpload.Enabled && !_sendingDrops) Arm(_dropsUpload, DropsDelay);
         UpdateWatchMenu();
+    }
+
+    /// <summary>Sends the drops that wait in drops.json. No answer or 5xx: again later, waiting longer each time;
+    /// 4xx: again in 10 minutes (the server refuses them as they are; they stay in the file).</summary>
+    async Task SendDropsAsync()
+    {
+        if (_sendingDrops) return;
+        _sendingDrops = true;
+        try
+        {
+            var before = _dropQueue.Count;
+            if (await _dropQueue.SendAsync(_settings) is not { } reply) return;
+            if (reply.Ok)
+            {
+                _dropUploadFailures = 0;
+                Log.Info($"Drops: {before - _dropQueue.Count} sent to the server, {_dropQueue.Count} still waiting.");
+                if (_dropQueue.Count > 0) Arm(_dropsUpload, TimeSpan.FromSeconds(1));   // more than one request's worth
+                return;
+            }
+            _dropUploadFailures++;
+            var wait = reply.Retry ? ServerApi.Backoff(_dropUploadFailures, DropsDelay, DropsRetryMax) : DropsRetryMax;
+            Log.Warn($"Drops: not sent ({reply.Error}); {_dropQueue.Count} wait in drops.json, next try in {wait.TotalSeconds:0} s.");
+            Arm(_dropsUpload, wait);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Drops: sending failed", ex);
+            Arm(_dropsUpload, DropsRetryMax);
+        }
+        finally
+        {
+            _sendingDrops = false;
+            UpdateWatchMenu();
+        }
     }
 
     void UpdateWatchMenu()
@@ -424,6 +468,7 @@ sealed class TrayApp : ApplicationContext
             : !_dropWatch.Connected ? "Drop watcher: installed, but not answering"
             : _dropWatch.ServiceError is { } error ? Truncate($"Drop watcher: {error}", 120)
             : $"Drop watcher: on (v{_dropWatch.ServiceVersion?.ToString(3)}), {_dropsSeen} drop{(_dropsSeen == 1 ? "" : "s")} seen";
+        if (_dropQueue.Count > 0) _watchItem.Text += $", {_dropQueue.Count} waiting to be sent";
         _watchInstallItem.Text = outdated
             ? $"Update the drop watcher to v{bundled!.ToString(3)} (asks for admin)..."
             : installed ? "Reinstall the drop watcher (asks for admin)..." : "Install the drop watcher (asks for admin)...";
@@ -598,7 +643,7 @@ sealed class TrayApp : ApplicationContext
 
     protected override void ExitThreadCore()
     {
-        foreach (var alarm in new[] { _periodicSync, _afterGameSync, _changedSync, _updateCheck }) alarm.Dispose();
+        foreach (var alarm in new[] { _periodicSync, _afterGameSync, _changedSync, _updateCheck, _dropsUpload }) alarm.Dispose();
         _game.Dispose();
         _configWatcher.Dispose();
         _dropFilter.Dispose();

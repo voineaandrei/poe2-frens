@@ -51,6 +51,11 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
     /// <summary>True while a Client.txt is being followed (on, and found): then it tells when the game starts.</summary>
     public bool Following => _inUse is not null;
 
+    /// <summary>The character being played and the zone it's in, as far as the log has been read (null before that).
+    /// For drops: they say where they happened.</summary>
+    public GamePlace? Place => _place;
+    volatile GamePlace? _place;
+
     /// <summary>The game just started: it wrote "***** LOG FILE OPENING *****" (a thread-pool thread).</summary>
     public event Action? GameStarted;
     /// <summary>One of your characters just levelled up or changed passives (a thread-pool thread).</summary>
@@ -70,6 +75,7 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
     {
         var state = LoadState();
         var parser = new ClientLogParser(state.Parser);
+        _place = GamePlace.Of(parser.State);
         var outbox = new List<LogEvent>();
         long readUpTo = state.Offset;     // where the parsed lines end; saved once the server has their events
         var wasEnabled = false;
@@ -139,6 +145,7 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                         outbox.AddRange(events);
                     }
                     readUpTo = end;
+                    _place = GamePlace.Of(parser.State);
                     if (started) GameStarted?.Invoke();
                     if (changed) CharacterChanged?.Invoke();
                 }
@@ -336,6 +343,12 @@ sealed class ClientLogState
     public string? FirstLine { get; set; }
     public long Offset { get; set; }
     public ParserState Parser { get; set; } = new();
+}
+
+/// <summary>Where the player is, from the game log: the character and the last zone entered (code and name).</summary>
+sealed record GamePlace(string? Character, string? Area, string? AreaName)
+{
+    public static GamePlace Of(ParserState state) => new(state.Current, state.AreaCode, state.AreaName);
 }
 
 /// <summary>What the parser remembers between lines (and between runs of the agent).</summary>

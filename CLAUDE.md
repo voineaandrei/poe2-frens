@@ -18,8 +18,8 @@ this one, in `../server`.
 - `GameMonitor`: the game's start comes from Client.txt (`***** LOG FILE OPENING *****`), its end from Windows (the
   process's Exited event). Only without a game log does it look for the game, once a minute.
 - `TrayApp` has one alarm (one-shot timer) per job: the periodic sync, the sync 30 s after the game closes, the sync
-  after a level-up or passive change (from the game log, at most every 3 minutes), the update check (6 h). Don't add a
-  polling loop for these.
+  after a level-up or passive change (from the game log, at most every 3 minutes), the update check (6 h), the drops
+  upload (30 s after a drop). Don't add a polling loop for these.
 - Client.txt itself is still read every 2 s: the game keeps it open, and Windows doesn't reliably report its appends.
 - `DropFilter` rebuilds the "(Frens)" copy of the item filter when the game's settings or the filter change
   (`FileWatcher` on the game's Documents folder), after each sync (the counted items come from the server) and when
@@ -29,6 +29,9 @@ this one, in `../server`.
   line per message, `WatcherProtocol.cs`, compiled into both). It never updates itself: the user approves each
   install or update (admin prompt). In a dev build, publish it next to `bin\Debug` (the `dotnet publish` line for it
   in `publish.ps1`, with `-o` the agent's output folder), or the menu has nothing to install.
+- Each drop goes into drops.json at once (`DropQueue`, with a GUID of its own) and waits there until the server
+  answers it has it; only the ids in the answer leave the file. Sent twice, a drop is stored once (the server keeps
+  ids). Character and zone come from the game log (`ClientLog.Place`).
 
 ## How we read the data
 
@@ -68,7 +71,7 @@ instead of adding a second way, and update this list.
   No new HttpClient. The Updater keeps its own: it talks to GitHub, not to our server.
 - One rule for failures: no answer or 5xx means try again later, with `ServerApi.Backoff`; 4xx means skip
   that item, log it and report why. One refused item never stops a whole round.
-- Files the agent reads back (config.json, state.json, clientlog.json) are written with
+- Files the agent reads back (config.json, state.json, clientlog.json, drops.json) are written with
   `AtomicFile.WriteAllText`. Logs, snapshots and debug files may be written directly.
 - Back to the UI thread through a `SynchronizationContext` captured on the UI thread. No hidden Control
   created only for BeginInvoke.
