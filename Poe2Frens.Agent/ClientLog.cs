@@ -58,8 +58,6 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
 
     /// <summary>The game just started: it wrote "***** LOG FILE OPENING *****" (a thread-pool thread).</summary>
     public event Action? GameStarted;
-    /// <summary>One of your characters just levelled up or changed passives (a thread-pool thread).</summary>
-    public event Action? CharacterChanged;
 
     const string LogOpening = "***** LOG FILE OPENING *****";
     static readonly TimeSpan Fresh = TimeSpan.FromMinutes(5);   // older lines are history, not news
@@ -136,18 +134,16 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                 {
                     var (lines, end) = ReadLines(file, readUpTo);
                     moreToRead = end < file.Length && end > readUpTo;
-                    bool started = false, changed = false;
+                    var started = false;
                     foreach (var line in lines)
                     {
                         if (line.EndsWith(LogOpening, StringComparison.Ordinal) && IsFresh(line)) started = true;
                         var events = parser.Feed(line, CharacterSync.KnownNames);
-                        changed |= events.Any(e => e.Type is "level" or "passive" && IsFreshUtc(e.At));
                         outbox.AddRange(events);
                     }
                     readUpTo = end;
                     _place = GamePlace.Of(parser.State);
                     if (started) GameStarted?.Invoke();
-                    if (changed) CharacterChanged?.Invoke();
                 }
                 if (!moreToRead) outbox.AddRange(parser.FlushQuiet(DateTime.UtcNow));
 
@@ -183,9 +179,6 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
     internal static bool IsFresh(string line) =>
         line.Length >= 19 && DateTime.TryParseExact(line[..19], "yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeLocal, out var at) && DateTime.Now - at < Fresh;
-
-    static bool IsFreshUtc(string at) =>
-        DateTimeOffset.TryParse(at, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var when) && DateTimeOffset.UtcNow - when < Fresh;
 
     /// <summary>
     /// Sends the events in batches. Nothing is lost when it fails: the events stay in the outbox and the place in the

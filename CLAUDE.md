@@ -1,7 +1,8 @@
 # PoE2 Frens — agent (PUBLIC repo)
 
-A Windows tray app (C# .NET 10, WinForms + WebView2). It reads the user's PoE2 characters and sends them to the group
-server over Tailscale. The server and the site live in the private `poe2-frens-server` repo, usually cloned next to
+A Windows tray app (C# .NET 10, WinForms + WebView2 for the overlay). It follows the game's log, the drops and the item
+share, and talks to the group server over Tailscale. The characters themselves (gear, passives, skills) reach the
+server from poe.ninja, read by the server; the agent has no PoE login. The server and the site live in the private `poe2-frens-server` repo, usually cloned next to
 this one, in `../server`.
 
 ## Security rules (public repo)
@@ -9,17 +10,16 @@ this one, in `../server`.
 - **Never in the repo:** real IPs (including 100.x Tailscale ones), tailnet or device names, tokens, cookies,
   emails, local paths containing the user's name, PoE accounts. In docs and comments use generic examples (`100.x.y.z`).
 - **Before every commit and push:** check the diff for the data above. Commit and push only when the user asks.
-- The PoE session (`Authorization: Bearer`, `__POESESSION`) stays on the user's PC. It is never sent to the server
-  and never appears in the log (see `Log.cs`, `Redact`).
+- Tokens never appear in the log (see `Log.cs`, `Redact`). The agent has no PoE session any more; the old one
+  (agents up to 0.4, the `WebView2` folder) is deleted at startup.
 
 ## When the agent acts (no fixed tick)
 
 - config.json is read once at startup and kept in memory; `FileWatcher` reloads it when the file is edited by hand.
 - `GameMonitor`: the game's start comes from Client.txt (`***** LOG FILE OPENING *****`), its end from Windows (the
   process's Exited event). Only without a game log does it look for the game, once a minute.
-- `TrayApp` has one alarm (one-shot timer) per job: the periodic sync, the sync 30 s after the game closes, the sync
-  after a level-up or passive change (from the game log, at most every 3 minutes), the update check (6 h), the drops
-  upload (30 s after a drop). Don't add a polling loop for these.
+- `TrayApp` has one alarm (one-shot timer) per job: the periodic sync with the server, the update check (6 h), the
+  drops upload (30 s after a drop). Don't add a polling loop for these.
 - Client.txt itself is still read every 2 s: the game keeps it open, and Windows doesn't reliably report its appends.
 - `DropFilter` rebuilds the "(Frens)" copy of the item filter when the game's settings or the filter change
   (`FileWatcher` on the game's Documents folder), after each sync (the counted items come from the server) and when
@@ -35,10 +35,10 @@ this one, in `../server`.
 
 ## How we read the data
 
-- `https://pathofexile2.com/internal-api/my-account/characters?realm=poe2` and `.../character/<id>?realm=poe2` return
-  the characters and their equipment, using the user's session. They don't return passives or skills.
-- The official OAuth API isn't accepting new applications right now. The internal endpoints are undocumented, so we
-  query them rarely.
+- Characters come from poe.ninja, read by the server (its README, "Characters from poe.ninja"). The agent's sync
+  (`CharacterSync`) only asks the server for the account's characters (`/api/my-characters`, to know their names in the
+  game log), reports that it's alive (`/api/sync`) and sends the logs when the admin asks. No request to
+  pathofexile2.com, and no scraping.
 - The game's `Client.txt` (`ClientLog.cs`) gives levels, deaths, zones and passives. Only parsed events leave the PC:
   never chat (lines whose text starts with `@ # $ & %`), other players' names or server addresses. A level-up or death
   counts only for the account's own characters (state.json, or named by `Character X has ... build`).
@@ -51,7 +51,7 @@ cd Poe2Frens.Agent; dotnet build
 dotnet test Poe2Frens.Agent.Tests --artifacts-path <temp folder>   # the temp folder: the running agent locks bin\Debug
 ```
 
-The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (config.json, logs, snapshots).
+The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (config.json, state.json, logs).
 
 ## Auto-update (`Updater.cs`)
 
@@ -72,7 +72,7 @@ instead of adding a second way, and update this list.
 - One rule for failures: no answer or 5xx means try again later, with `ServerApi.Backoff`; 4xx means skip
   that item, log it and report why. One refused item never stops a whole round.
 - Files the agent reads back (config.json, state.json, clientlog.json, drops.json) are written with
-  `AtomicFile.WriteAllText`. Logs, snapshots and debug files may be written directly.
+  `AtomicFile.WriteAllText`. Logs may be written directly.
 - Back to the UI thread through a `SynchronizationContext` captured on the UI thread. No hidden Control
   created only for BeginInvoke.
 - The game's process, folder and window come only from `GameWatcher` (one rule: `IsPoe2`). No new loops

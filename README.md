@@ -2,10 +2,9 @@
 
 A Windows tray app that keeps your Path of Exile 2 characters up to date on your friend group's site.
 
-- It logs in to pathofexile2.com in its own window (WebView2). The session and cookies stay only on your PC.
-- It reads your characters and their equipment while you play (every 10 minutes, and about a minute after a level-up
-  or new passives, at most every 3 minutes) and once after you close the game.
-- It sends only what changed to the group server, over the private Tailscale network.
+- Your characters (gear, passive tree, skills, stats) reach the site from [poe.ninja](https://poe.ninja): the group
+  server reads them there by your PoE account name, which you give to whoever runs the server. No login in the agent.
+- The agent checks in with the group server while you play (every 10 minutes), over the private Tailscale network.
 - It follows the game's log (`Client.txt`) for your levels, deaths, zones and passive points: the site draws your
   passive tree and shows who got where first. See [Game log](#game-log).
 
@@ -14,12 +13,14 @@ A Windows tray app that keeps your Path of Exile 2 characters up to date on your
 1. Install [Tailscale](https://tailscale.com/download) and accept the share invite from whoever runs the server.
 2. Download `Poe2Frens-<version>-win-x64.zip` from [Releases](../../releases), unzip it and run `Poe2Frens.exe`.
    No .NET install needed. If Windows SmartScreen warns you: "More info" → "Run anyway".
-3. Log in to Path of Exile 2 in the window that opens.
+3. Send whoever runs the server your PoE account name (`Name#1234`, as on poe.ninja or pathofexile2.com).
 
 That's it. The agent finds the server through Tailscale by itself, and the server recognizes you by your Tailscale account.
 It starts with Windows (you can turn that off from the tray menu).
 
-The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (settings, logs, local snapshots).
+The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (settings, logs). Agents up to 0.4 logged in to
+pathofexile2.com; from 0.5 that login isn't needed, and the agent deletes its old browser profile (the `WebView2`
+folder, with the session's cookies) at startup.
 
 ## Game log
 

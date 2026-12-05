@@ -12,7 +12,6 @@ sealed class Settings
     public bool StartWithWindows { get; set; } = true;
     public int GameRunningIntervalMinutes { get; set; } = 10;
     public int IdleIntervalMinutes { get; set; } = 0;
-    public int DelayBetweenCharactersMs { get; set; } = 1500;
     public bool AutoUpdate { get; set; } = true;
     public string ShareHotkey { get; set; } = "Ctrl+Shift+S";
     public bool AllowItemOverlays { get; set; } = true;
@@ -49,14 +48,11 @@ sealed class Settings
             "changed here, it applies the next time the agent starts.",
         ], s => s.StartWithWindows),
         (nameof(GameRunningIntervalMinutes), [
-            "How often, in minutes, characters are read while PoE2 is running. 0 = only when the game closes.",
+            "How often, in minutes, the agent checks in with the group server while PoE2 is running. 0 = never.",
         ], s => s.GameRunningIntervalMinutes),
         (nameof(IdleIntervalMinutes), [
-            "How often, in minutes, characters are read while the game is closed. 0 = never.",
+            "How often, in minutes, the agent checks in with the group server while the game is closed. 0 = never.",
         ], s => s.IdleIntervalMinutes),
-        (nameof(DelayBetweenCharactersMs), [
-            "Pause between characters, in milliseconds, so we don't load GGG's site. Don't go much below 1000.",
-        ], s => s.DelayBetweenCharactersMs),
         (nameof(AutoUpdate), [
             "true = new versions from GitHub install by themselves (the agent restarts in a second).",
             "false = you only get a notification, and install from 'Check for updates' in the menu.",

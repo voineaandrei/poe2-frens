@@ -5,9 +5,9 @@ using System.Text.Json.Nodes;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// The tray app: decides when to sync and provides the menu. Nothing runs on a fixed tick: each job has its own alarm
-/// (the next periodic sync, the sync after the game closes, after a level-up, the next update check), and the game's
-/// start and end come as events (GameMonitor).
+/// The tray app: decides when to sync with the group server and provides the menu. Nothing runs on a fixed tick: each
+/// job has its own alarm (the next periodic sync, the next update check, the drops upload), and the game's start and end
+/// come as events (GameMonitor). The characters themselves reach the server from poe.ninja; no PoE login here.
 /// </summary>
 sealed class TrayApp : ApplicationContext
 {
@@ -22,11 +22,10 @@ sealed class TrayApp : ApplicationContext
     bool _sendingDrops;
     readonly ToolStripMenuItem _syncItem;
     readonly ToolStripMenuItem _autostartItem;
-    readonly PoeSession _session = new();
     readonly CharacterSync _sync;
     readonly GameMonitor _game;
     // One alarm per job; each is set for when its job is due, then set again.
-    readonly System.Windows.Forms.Timer _periodicSync = new(), _afterGameSync = new(), _changedSync = new(), _updateCheck = new(), _dropsUpload = new();
+    readonly System.Windows.Forms.Timer _periodicSync = new(), _updateCheck = new(), _dropsUpload = new();
     readonly ItemOverlay _overlay;
     readonly ItemFeed _feed;
     readonly ClientLog _gameLog;
@@ -51,12 +50,10 @@ sealed class TrayApp : ApplicationContext
     readonly Version? _updatedFrom;
     bool _updating;
     Version? _announcedUpdate;   // with AutoUpdate off, each new version is announced once
+    bool _announcedNoAccount;    // the server has no PoE account for us: said once
 
     static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(6);
     static readonly TimeSpan UpdateRetryInterval = TimeSpan.FromHours(1);
-    static readonly TimeSpan AfterGameClosed = TimeSpan.FromSeconds(30);   // GGG's servers need a moment to save the character
-    static readonly TimeSpan ChangedDelay = TimeSpan.FromSeconds(60);      // a level-up brings passives soon after: one sync for both
-    static readonly TimeSpan MinBetweenSyncs = TimeSpan.FromMinutes(3);    // gentle with pathofexile2.com while levelling fast
     static readonly TimeSpan BusyRetry = TimeSpan.FromMinutes(1);
     static readonly TimeSpan DropsDelay = TimeSpan.FromSeconds(30);        // a burst of drops goes in one request
     static readonly TimeSpan DropsRetryMax = TimeSpan.FromMinutes(10);
@@ -64,7 +61,7 @@ sealed class TrayApp : ApplicationContext
     public TrayApp(Version? updatedFrom)
     {
         _updatedFrom = updatedFrom;
-        _sync = new CharacterSync(_session, () => _settings);
+        _sync = new CharacterSync(() => _settings);
         _announcedName = _settings.FriendName;
 
         _statusItem = new ToolStripMenuItem("Not synced yet") { Enabled = false };
@@ -115,7 +112,7 @@ sealed class TrayApp : ApplicationContext
             _syncItem,
             itemsMenu,
             dropsMenu,
-            new ToolStripMenuItem("Login Path of Exile 2...", null, async (_, _) => await _session.ShowLoginWindowAsync()),
+            new ToolStripMenuItem("Open the site", null, (_, _) => OpenSite()),
             new ToolStripMenuItem("Group server...", null, async (_, _) => { if (ShowSetup()) await SyncAsync("after setting the server"); }),
             new ToolStripMenuItem("Open the data folder", null, (_, _) => OpenPath(AppPaths.Root)),
             new ToolStripMenuItem("Send logs to the server", null, async (_, _) => await SendLogsAsync()),
@@ -133,14 +130,13 @@ sealed class TrayApp : ApplicationContext
             ContextMenuStrip = menu,
             Visible = true,
         };
-        _tray.DoubleClick += async (_, _) => await _session.ShowLoginWindowAsync();
+        _tray.DoubleClick += (_, _) => OpenSite();
         _overlay.PageFailed += message => _tray.ShowBalloonTip(6000, "PoE2 Frens", message, ToolTipIcon.Warning);
         _dropFilter.CopyNotSelected += name => _tray.ShowBalloonTip(10000, "PoE2 Frens",
             $"Made the item filter \"{name}\": it looks and sounds like yours, and lets the group count drops. Select it once in the game's options (Game, Item Filter)."
             + (DropWatch.Installed ? "" : " Then install the drop watcher (menu, Drops)."),
             ToolTipIcon.Info);
 
-        _session.LoginCompleted += OnLoginCompleted;
         Directory.CreateDirectory(AppPaths.Root);
         _configWatcher = new FileWatcher(AppPaths.Root, [Path.GetFileName(AppPaths.ConfigFile)], OnConfigFileChanged);
         RegisterKeys();
@@ -149,12 +145,9 @@ sealed class TrayApp : ApplicationContext
         _game = new GameMonitor(() => _settings.ReadGameLog && _gameLog.Following);
         _game.Changed += OnGameChanged;
         _periodicSync.Tick += (_, _) => Due(_periodicSync, _game.Running ? "periodic (game running)" : "periodic");
-        _afterGameSync.Tick += (_, _) => Due(_afterGameSync, "game closed");
-        _changedSync.Tick += (_, _) => Due(_changedSync, "level or passives changed (game log)");
         _updateCheck.Tick += async (_, _) => { _updateCheck.Stop(); await CheckForUpdateAsync(manual: false); };
         _dropsUpload.Tick += async (_, _) => { _dropsUpload.Stop(); await SendDropsAsync(); };
         _gameLog.GameStarted += () => _ui.Post(_ => _game.LogSaysStarted(), null);
-        _gameLog.CharacterChanged += () => _ui.Post(_ => OnCharacterChanged(), null);
         _gameLog.Start();
         _game.Start();
         _dropFilter.Start();
@@ -170,6 +163,7 @@ sealed class TrayApp : ApplicationContext
         if (_updatedFrom is not null)
             _tray.ShowBalloonTip(4000, "PoE2 Frens", $"Updated to v{Updater.Current.ToString(3)}.", ToolTipIcon.Info);
         Updater.CleanUp();   // again, in case the previous agent was still closing when we started
+        ForgetPoeSession();
         await SyncAsync("startup");
         Arm(_updateCheck, TimeSpan.Zero);
     }
@@ -184,8 +178,7 @@ sealed class TrayApp : ApplicationContext
         alarm.Start();
     }
 
-    /// <summary>A sync alarm went off. If the agent is busy (another sync, an update, the login window), it tries again
-    /// in a minute.</summary>
+    /// <summary>A sync alarm went off. If the agent is busy (another sync, an update), it tries again in a minute.</summary>
     async void Due(System.Windows.Forms.Timer alarm, string reason)
     {
         alarm.Stop();
@@ -201,22 +194,24 @@ sealed class TrayApp : ApplicationContext
         Arm(_periodicSync, _lastSyncUtc + TimeSpan.FromMinutes(minutes) - DateTime.UtcNow);
     }
 
-    void OnGameChanged(bool running)
-    {
-        if (!running) Arm(_afterGameSync, AfterGameClosed);
-        SchedulePeriodicSync();
-    }
+    void OnGameChanged(bool running) => SchedulePeriodicSync();
 
-    /// <summary>The game log saw a level-up or a passive change: sync in a minute (not again before 3 minutes since
-    /// the last sync). Changes in that minute ride along.</summary>
-    void OnCharacterChanged()
+    /// <summary>
+    /// Agents up to 0.4 logged in to pathofexile2.com in their own browser profile (the WebView2 folder). Nothing uses
+    /// that session any more, so its cookies don't stay on the PC.
+    /// </summary>
+    static void ForgetPoeSession()
     {
-        if (_changedSync.Enabled) return;
-        var wait = ChangedDelay;
-        var earliest = _lastSyncUtc + MinBetweenSyncs - DateTime.UtcNow;
-        if (earliest > wait) wait = earliest;
-        Log.Info($"Game log: the character changed; syncing in {wait.TotalSeconds:0} s.");
-        Arm(_changedSync, wait);
+        try
+        {
+            if (!Directory.Exists(AppPaths.OldPoeSession)) return;
+            Directory.Delete(AppPaths.OldPoeSession, recursive: true);
+            Log.Info("Removed the old pathofexile2.com login (no longer needed: characters come from poe.ninja).");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"Could not remove the old pathofexile2.com login folder: {ex.Message}");
+        }
     }
 
     /// <summary>config.json was edited by hand: the new settings take effect now.</summary>
@@ -249,12 +244,12 @@ sealed class TrayApp : ApplicationContext
 
     /// <summary>
     /// Looks for a newer release and, if allowed, installs it and restarts. Never runs during a sync
-    /// (the restart would cut it short) or while the login window is open.
+    /// (the restart would cut it short).
     /// </summary>
     async Task CheckForUpdateAsync(bool manual)
     {
         if (_updating) return;
-        if (_syncing || _session.IsWindowVisible)
+        if (_syncing)
         {
             if (manual) _tray.ShowBalloonTip(3000, "PoE2 Frens", "Busy syncing; try again in a moment.", ToolTipIcon.Info);
             else Arm(_updateCheck, BusyRetry);
@@ -304,23 +299,14 @@ sealed class TrayApp : ApplicationContext
         }
     }
 
-    async void OnLoginCompleted()
-    {
-        _session.HideWindow();
-        _tray.ShowBalloonTip(3000, "PoE2 Frens", "Logged in. Syncing characters...", ToolTipIcon.Info);
-        await SyncAsync("after login");
-    }
-
-    /// <summary>Syncs the characters; false if it couldn't start now (busy).</summary>
+    /// <summary>Syncs with the group server; false if it couldn't start now (busy).</summary>
     async Task<bool> SyncAsync(string reason)
     {
-        // Don't use the WebView while the user is logging in with it.
-        if (_syncing || _updating || _session.IsWindowVisible) return false;
+        if (_syncing || _updating) return false;
         _syncing = true;
         _syncItem.Enabled = false;
         _statusItem.Text = "Syncing...";
         Log.Info($"Sync ({reason})");
-        var openLogin = false;
         var started = DateTime.UtcNow;
 
         try
@@ -329,19 +315,21 @@ sealed class TrayApp : ApplicationContext
             switch (result.Status)
             {
                 case SyncStatus.Ok:
-                    _statusItem.Text = $"Last sync {DateTime.Now:HH:mm}: {result.Characters} characters, {result.Changed} changed";
-                    Log.Info($"Done in {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Characters} characters, {result.Changed} changed, {result.Sent} sent.");
+                    _statusItem.Text = $"Last sync {DateTime.Now:HH:mm}: {result.Characters} characters on the site";
+                    Log.Info($"Done in {(DateTime.UtcNow - started).TotalSeconds:0} s: {result.Characters} characters on the server.");
                     _ = _dropFilter.RefreshAsync("after a sync", fetchItems: true);   // the counted items may have changed
                     _ = SendDropsAsync();   // the server is there: whatever waits goes now
                     break;
-                case SyncStatus.NeedsLogin:
-                    _statusItem.Text = "You need to log in";
-                    _tray.ShowBalloonTip(5000, "PoE2 Frens", "Not logged in on pathofexile2.com. Double-click the icon to log in.", ToolTipIcon.Warning);
-                    if (reason == "startup") openLogin = true;
-                    break;
-                case SyncStatus.NoCharactersFound:
-                    _statusItem.Text = "No characters found (see the debug folder)";
-                    Log.Warn("Character list not found. See debug/discovery.json.");
+                case SyncStatus.NoPoeAccount:
+                    // The server reads the characters from poe.ninja by the PoE account, which the admin sets.
+                    _statusItem.Text = "Your characters aren't on the site yet: ask the admin";
+                    Log.Warn("The server has no PoE account for us: the admin sets it (poe-account), then the characters come from poe.ninja.");
+                    if (!_announcedNoAccount)
+                        _tray.ShowBalloonTip(8000, "PoE2 Frens",
+                            "Your characters come to the site from poe.ninja. Send the admin your PoE account name (Name#1234).", ToolTipIcon.Info);
+                    _announcedNoAccount = true;
+                    _ = _dropFilter.RefreshAsync("after a sync", fetchItems: true);
+                    _ = SendDropsAsync();
                     break;
                 default:
                     _statusItem.Text = $"Error: {result.Error}";
@@ -359,14 +347,10 @@ sealed class TrayApp : ApplicationContext
         {
             // A failed sync counts too, so the next alarm waits a full interval instead of retrying at once.
             _lastSyncUtc = DateTime.UtcNow;
-            _session.Release();
             _syncing = false;
             _syncItem.Enabled = true;
             SchedulePeriodicSync();   // counted from this sync, whatever started it
         }
-
-        // On first start without a session, open the login window right away.
-        if (openLogin) await _session.ShowLoginWindowAsync();
         return true;
     }
 
@@ -526,7 +510,8 @@ sealed class TrayApp : ApplicationContext
         }
     }
 
-    /// <summary>The game log names a character the server doesn't know yet (new or renamed): a sync brings it.</summary>
+    /// <summary>The game log names a character this agent doesn't know yet (new or renamed): a sync asks the server,
+    /// which finds it on poe.ninja within minutes.</summary>
     async void OnUnknownCharacters(IReadOnlyList<string> names)
     {
         if (DateTime.UtcNow - _lastNewCharacterSyncUtc < TimeSpan.FromMinutes(10)) return;
@@ -621,6 +606,15 @@ sealed class TrayApp : ApplicationContext
         _game.Recheck();
     }
 
+    /// <summary>The group's site (double-click on the icon).</summary>
+    void OpenSite()
+    {
+        if (string.IsNullOrWhiteSpace(_settings.ServerUrl))
+            _tray.ShowBalloonTip(4000, "PoE2 Frens", "The group server isn't found yet.", ToolTipIcon.Warning);
+        else
+            OpenPath(_settings.ServerUrl.TrimEnd('/') + "/");
+    }
+
     void OpenHistory()
     {
         if (string.IsNullOrWhiteSpace(_settings.ServerUrl))
@@ -643,7 +637,7 @@ sealed class TrayApp : ApplicationContext
 
     protected override void ExitThreadCore()
     {
-        foreach (var alarm in new[] { _periodicSync, _afterGameSync, _changedSync, _updateCheck, _dropsUpload }) alarm.Dispose();
+        foreach (var alarm in new[] { _periodicSync, _updateCheck, _dropsUpload }) alarm.Dispose();
         _game.Dispose();
         _configWatcher.Dispose();
         _dropFilter.Dispose();
@@ -654,7 +648,6 @@ sealed class TrayApp : ApplicationContext
         _overlay.Dispose();
         _tray.Visible = false;
         _tray.Dispose();
-        _session.Dispose();
         base.ExitThreadCore();
     }
 }

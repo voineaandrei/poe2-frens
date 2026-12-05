@@ -100,13 +100,20 @@ public sealed class ServerApiTests : IDisposable
         Assert.Equal("Bearer abc", ServerApi.Authorization(" abc "));
     }
 
-    [Theory]
-    [InlineData(ServerOutcome.Ok, AfterSend.Sent)]
-    [InlineData(ServerOutcome.Rejected, AfterSend.SkipCharacter)]    // that character only: the rest still go
-    [InlineData(ServerOutcome.ServerError, AfterSend.StopRound)]      // the rest wait for the next sync
-    [InlineData(ServerOutcome.Unreachable, AfterSend.StopRound)]
-    internal void CharacterSync_SkipsRefusedCharacters_AndStopsWhenTheServerIsDown(ServerOutcome outcome, AfterSend expected) =>
-        Assert.Equal(expected, CharacterSync.Decide(new ServerReply(outcome, 0, null, null)));
+    [Fact]
+    public void CharacterSync_ReadsTheServersCharacters_ById()
+    {
+        var body = System.Text.Json.Nodes.JsonNode.Parse("""
+            { "poeAccount": "Someone#1234", "characters": [
+              { "id": "a1", "name": "Shooter", "league": "Standard", "level": 90 },
+              { "id": "b2", "name": "" },
+              { "name": "NoId" } ] }
+            """);
+        var characters = CharacterSync.Read(body);
+        Assert.Equal(["a1"], characters.Keys);
+        Assert.Equal("Shooter", characters["a1"].Name);
+        Assert.Empty(CharacterSync.Read(null));
+    }
 }
 
 public sealed class BackoffTests
@@ -167,13 +174,4 @@ public sealed class FileAndTextTests : IDisposable
         using var self = System.Diagnostics.Process.GetCurrentProcess();
         Assert.Equal(Environment.ProcessPath, GameWatcher.ExePath(self), ignoreCase: true);
     }
-
-    [Theory]
-    [InlineData(200, PoeSession.LoginState.LoggedIn)]
-    [InlineData(401, PoeSession.LoginState.LoggedOut)]
-    [InlineData(403, PoeSession.LoginState.LoggedOut)]
-    [InlineData(0, PoeSession.LoginState.Unknown)]     // no answer
-    [InlineData(429, PoeSession.LoginState.Unknown)]   // rate limited: not a login
-    [InlineData(503, PoeSession.LoginState.Unknown)]
-    internal void PoeSession_OnlyA200IsALogin(int status, PoeSession.LoginState expected) => Assert.Equal(expected, PoeSession.Login(status));
 }
