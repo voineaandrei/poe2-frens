@@ -10,7 +10,7 @@ A Windows tray app that keeps your Path of Exile 2 characters up to date on your
 
 ## Install
 
-1. Install [Tailscale](https://tailscale.com/download) and accept the share invite from whoever runs the server.
+1. Install [Tailscale](https://tailscale.com/download) and join the group's Tailscale network (accept the invite, then log in).
 2. Download `Poe2Frens-<version>-win-x64.zip` from [Releases](../../releases), unzip it and run `Poe2Frens.exe`.
    No .NET install needed. If Windows SmartScreen warns you: "More info" → "Run anyway".
 3. Enter your PoE account (`Name#1234`, as pathofexile.com shows it under My Account): click the balloon the agent
