@@ -123,6 +123,9 @@ sealed class TrayApp : ApplicationContext
             new ToolStripMenuItem("Settings (config.json)", null, (_, _) => OpenPath(AppPaths.ConfigFile)),
             _autostartItem,
             new ToolStripSeparator(),
+            new ToolStripMenuItem("About...", null, (_, _) => MessageBox.Show(
+                About.Text(_settings, [_statusItem.Text ?? "", _dropFilter.Status, _watchItem.Text ?? ""]),
+                "About PoE2 Frens", MessageBoxButtons.OK, MessageBoxIcon.Information)),
             new ToolStripMenuItem("Exit", null, (_, _) => ExitThread()),
         ]);
 

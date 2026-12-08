@@ -67,6 +67,9 @@ If something isn't working, use **Send logs to the server** from the tray menu. 
 without tokens, without your Windows account name, and without cookies or any other files. The server admin can also
 request the logs; the agent then sends them by itself at the next sync.
 
+**About...** in the tray menu says which build runs: the version, the git commit it was built from, since when it
+runs and from where, and the agent's state (Ctrl+C copies the text).
+
 ## Updates
 
 From v0.3.0 on, the agent updates itself. At startup and every 6 hours it checks the latest release on GitHub,
