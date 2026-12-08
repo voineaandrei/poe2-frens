@@ -5,7 +5,8 @@ using System.Text.Json.Nodes;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// Keeps the "(Frens)" copy of the player's item filter up to date (see <see cref="ItemFilter"/> for what the copy is).
+/// Keeps the copy of the player's item filter up to date ("poe2frens_Endgame Mapping.filter"; see
+/// <see cref="ItemFilter"/> for what the copy is).
 /// The filter in use comes from the game's settings (poe2_production_Config.ini); the items the group counts come from
 /// the server (a list the admin can change at any time), with the last list kept on disk for when it can't be reached.
 /// It runs again when the game's settings or the filter change, after a sync, and when the setting is turned on.
@@ -20,8 +21,13 @@ sealed class DropFilter : IDisposable
     static string ItemsCache => Path.Combine(AppPaths.Root, "drop-items.json");
     static string SoundsCache => Path.Combine(AppPaths.Root, "sounds");
 
-    /// <summary>Copies end with this before ".filter"; the copy of "Endgame Mapping" is "Endgame Mapping (Frens).filter".</summary>
-    const string CopySuffix = " (Frens)";
+    /// <summary>Copies start with this, so they sit together in the game's list: the copy of "Endgame Mapping" is
+    /// "poe2frens_Endgame Mapping.filter". What makes a filter a copy is its <see cref="SourceTag"/> line, not its
+    /// name.</summary>
+    const string CopyPrefix = "poe2frens_";
+    /// <summary>Copies used to be named "Endgame Mapping (Frens).filter"; such a copy is removed once the game stops
+    /// using it.</summary>
+    const string OldCopySuffix = " (Frens).filter";
     /// <summary>The copy's line that says which filter it was made from (a file name, or an online filter's id).</summary>
     const string SourceTag = "# poe2frens-source: ";
     const string NoFilter = "(none)";
@@ -31,6 +37,7 @@ sealed class DropFilter : IDisposable
     IReadOnlyList<FilterItem>? _items;
     bool _busy, _again;
     readonly HashSet<string> _announced = [];   // copies we already told the user to select, this run
+    readonly HashSet<int> _soundsFetched = [];  // built-in sounds already asked from the server, this run
 
     /// <summary>One line for the tray menu.</summary>
     public string Status { get; private set; } = "Drop filter: starting...";
@@ -97,7 +104,13 @@ sealed class DropFilter : IDisposable
         var (sourceText, sourceName) = ReadSource(source);
         if (sourceText is null) { SetStatus($"Drop filter: can't read the filter \"{source}\""); return; }
 
-        var copyFile = Path.Combine(GameFolder, SafeFileName(sourceName + CopySuffix) + ".filter");
+        var copyFile = Path.Combine(GameFolder, CopyName(sourceName));
+        if (File.Exists(copyFile) && SourceIn(ReadShared(copyFile)) is null)
+        {
+            // Never write over a filter the agent didn't make.
+            SetStatus($"Drop filter: \"{Path.GetFileName(copyFile)}\" is a filter of yours, not the agent's copy; rename it");
+            return;
+        }
         var names = string.Join(", ", _items.Select(i => i.Name));
         string[] header =
         [
@@ -113,7 +126,7 @@ sealed class DropFilter : IDisposable
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var sound in copy.Sounds)
         {
-            var bytes = await SoundBytesAsync(settings, sound.Source, problems, sound.Item);
+            var bytes = await SoundBytesAsync(settings, sound.Source, problems, sound.Item, askServer: fetchItems);
             if (bytes is null) { SetStatus("Drop filter: waiting for the group server (built-in sounds)"); return; }
             var path = Path.Combine(GameFolder, sound.FileName);
             WriteIfChanged(path, bytes);
@@ -122,6 +135,7 @@ sealed class DropFilter : IDisposable
         var wrote = WriteIfChanged(copyFile, Encoding.UTF8.GetBytes(copy.Text));
         SoundFiles = files;
         if (wrote) Log.Info($"Drop filter: wrote \"{Path.GetFileName(copyFile)}\" from \"{sourceName}\" ({reason}); {copy.Sounds.Count} sound files.");
+        RemoveOldCopies(selected);
         foreach (var problem in problems) Log.Warn($"Drop filter: {problem}");
 
         var inUse = string.Equals(selected, Path.GetFileName(copyFile), StringComparison.OrdinalIgnoreCase);
@@ -199,16 +213,47 @@ sealed class DropFilter : IDisposable
         return loaded is { Length: > 0 } ? loaded : chosen ?? "";
     }
 
-    /// <summary>The filter to copy: the selected one, or, when the selected one is a copy, the filter it was made from.</summary>
+    /// <summary>The filter to copy: the selected one, or, when the selected one is a copy (it has our
+    /// <see cref="SourceTag"/>, whatever its name), the filter it was made from. So a copy is never copied again.</summary>
     internal static string SourceOf(string selected)
     {
         if (selected.Length == 0) return NoFilter;
-        if (!selected.EndsWith(CopySuffix + ".filter", StringComparison.OrdinalIgnoreCase)) return selected;
         var path = Path.Combine(GameFolder, selected);
-        if (!File.Exists(path)) return NoFilter;
-        foreach (var line in ReadShared(path).Split('\n').Take(20))
+        // An online filter (no extension) is never a copy; a missing file is reported by ReadSource.
+        if (!selected.EndsWith(".filter", StringComparison.OrdinalIgnoreCase) || !File.Exists(path)) return selected;
+        return SourceIn(ReadShared(path)) ?? selected;
+    }
+
+    /// <summary>The filter a copy was made from, from its <see cref="SourceTag"/> line; null if the text isn't a copy.</summary>
+    internal static string? SourceIn(string filterText)
+    {
+        foreach (var line in filterText.Split('\n').Take(20))
             if (line.StartsWith(SourceTag, StringComparison.Ordinal)) return line[SourceTag.Length..].Trim();
-        return NoFilter;
+        return null;
+    }
+
+    /// <summary>The copy's file name: "Endgame Mapping" → "poe2frens_Endgame Mapping.filter".</summary>
+    internal static string CopyName(string sourceName) => CopyPrefix + SafeFileName(sourceName) + ".filter";
+
+    /// <summary>Removes copies with the old name ("X (Frens).filter"), once the game doesn't use them: the new copy
+    /// replaces them. Only files with our <see cref="SourceTag"/>; never a filter of the player's.</summary>
+    static void RemoveOldCopies(string selected)
+    {
+        foreach (var path in Directory.EnumerateFiles(GameFolder, "*" + OldCopySuffix))
+        {
+            var name = Path.GetFileName(path);
+            if (name.Equals(selected, StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                if (SourceIn(ReadShared(path)) is null) continue;
+                File.Delete(path);
+                Log.Info($"Drop filter: removed the old copy \"{name}\" (copies are now named {CopyPrefix}...).");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn($"Drop filter: can't remove the old copy \"{name}\": {ex.Message}");
+            }
+        }
     }
 
     /// <summary>The source filter's text and the name the player knows it by; a null text if it can't be read.</summary>
@@ -237,8 +282,10 @@ sealed class DropFilter : IDisposable
     /// <summary>
     /// What goes in the item's file: the original's custom file, the built-in sound (from the server, kept on disk), or
     /// silence for an item the original plays nothing for. Null when a built-in sound can't be had yet.
+    /// A built-in sound is asked for again once per run, at the first rebuild after a sync (<paramref name="askServer"/>),
+    /// so a sound the server changes reaches the copy; the copy on disk is for when the server can't be reached.
     /// </summary>
-    static async Task<byte[]?> SoundBytesAsync(Settings settings, FilterSound sound, List<string> problems, FilterItem item)
+    async Task<byte[]?> SoundBytesAsync(Settings settings, FilterSound sound, List<string> problems, FilterItem item, bool askServer)
     {
         if (sound.File is { } file)
         {
@@ -250,17 +297,20 @@ sealed class DropFilter : IDisposable
         if (sound.BuiltIn is { } id && int.TryParse(id, out var n))
         {
             var cached = Path.Combine(SoundsCache, $"AlertSound_{n:00}.wav");
-            if (File.Exists(cached)) return File.ReadAllBytes(cached);
-            if (settings.ServerUrl.Length == 0) return null;
-            var reply = await ServerApi.GetBytesAsync(settings, $"/api/drops/sounds/{n}", ServerApi.Default);
-            if (!reply.Ok || reply.Bytes is not { Length: > 0 } bytes)
+            var onDisk = File.Exists(cached);
+            if ((askServer || !onDisk) && !_soundsFetched.Contains(n) && settings.ServerUrl.Length > 0)
             {
+                var reply = await ServerApi.GetBytesAsync(settings, $"/api/drops/sounds/{n}", ServerApi.Default);
+                if (reply.Ok && reply.Bytes is { Length: > 0 } bytes)
+                {
+                    Directory.CreateDirectory(SoundsCache);
+                    if (WriteIfChanged(cached, bytes)) Log.Info($"Drop filter: built-in sound {n} received from the server.");
+                    _soundsFetched.Add(n);
+                    return bytes;
+                }
                 Log.Warn($"Drop filter: built-in sound {n} not received from the server ({reply.Error}).");
-                return null;
             }
-            Directory.CreateDirectory(SoundsCache);
-            File.WriteAllBytes(cached, bytes);
-            return bytes;
+            return onDisk ? File.ReadAllBytes(cached) : null;
         }
         return Silence;
     }

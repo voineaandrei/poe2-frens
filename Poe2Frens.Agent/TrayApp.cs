@@ -67,7 +67,8 @@ sealed class TrayApp : ApplicationContext
         _announcedName = _settings.FriendName;
 
         _statusItem = new ToolStripMenuItem("Not synced yet") { Enabled = false };
-        // The "(Frens)" copy of the item filter, which lets the agent know when a counted item (e.g. Divine Orb) drops.
+        // The copy of the item filter (poe2frens_<name>.filter), which lets the agent know when a counted item
+        // (e.g. Divine Orb) drops.
         _dropFilter = new DropFilter(() => _settings);
         _dropItem = new ToolStripMenuItem(_dropFilter.Status) { Enabled = false };
         _dropFilter.StatusChanged += () => _dropItem.Text = _dropFilter.Status;

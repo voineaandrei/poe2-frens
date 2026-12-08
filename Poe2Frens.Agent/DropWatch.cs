@@ -8,7 +8,7 @@ namespace Poe2Frens.Agent;
 
 /// <summary>
 /// The agent's side of the drop watcher service (Poe2Frens.DropWatcher, next to the agent's exe): a Windows service
-/// that tells the agent each time a process opens one of the "(Frens)" filter's sound files. It needs admin rights to
+/// that tells the agent each time a process opens one of the filter copy's sound files. It needs admin rights to
 /// listen to Windows' file events (ETW), which the agent doesn't have, so the user installs it once (an admin prompt).
 /// This is the only way the agent sees drops. The agent keeps the pipe open and reads; it reconnects if the service
 /// restarts. Of the opens, only the game's count (<see cref="GameWatcher.IsPoe2Process"/>).

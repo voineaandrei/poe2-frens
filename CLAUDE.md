@@ -21,9 +21,11 @@ this one, in `../server`.
 - `TrayApp` has one alarm (one-shot timer) per job: the periodic sync with the server, the update check (6 h), the
   drops upload (30 s after a drop). Don't add a polling loop for these.
 - Client.txt itself is still read every 2 s: the game keeps it open, and Windows doesn't reliably report its appends.
-- `DropFilter` rebuilds the "(Frens)" copy of the item filter when the game's settings or the filter change
-  (`FileWatcher` on the game's Documents folder), after each sync (the counted items come from the server) and when
-  its setting changes. It writes files only when their content changes.
+- `DropFilter` rebuilds the copy of the item filter (`poe2frens_<name>.filter`) when the game's settings or the filter
+  change (`FileWatcher` on the game's Documents folder), after each sync (the counted items come from the server) and
+  when its setting changes. It writes files only when their content changes. A filter is a copy because of its
+  `# poe2frens-source:` line, never because of its name, so a copy is never copied again or a player's filter
+  overwritten.
 - Drops come only from the drop watcher service (`Poe2Frens.DropWatcher`, ETW, see README "Drops"); no polling of the
   sound files. `DropWatch` reads its pipe and reconnects with `ServerApi.Backoff`; the service only talks (one JSON
   line per message, `WatcherProtocol.cs`, compiled into both). It never updates itself: the user approves each

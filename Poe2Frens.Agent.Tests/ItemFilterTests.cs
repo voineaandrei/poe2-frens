@@ -3,7 +3,7 @@ using Poe2Frens.Agent;
 
 namespace Poe2Frens.Agent.Tests;
 
-/// <summary>The "(Frens)" copy of an item filter: the counted items play a file of their own, and look and sound the same.</summary>
+/// <summary>The agent's copy of an item filter: the counted items play a file of their own, and look and sound the same.</summary>
 public sealed class ItemFilterTests
 {
     static readonly FilterItem Divine = new("Divine Orb", "Stackable Currency");
@@ -331,5 +331,16 @@ public sealed class ItemFilterTests
         Assert.Equal("RIFF", System.Text.Encoding.ASCII.GetString(wav, 0, 4));
         Assert.Equal(wav.Length - 8, BitConverter.ToInt32(wav, 4));
         Assert.Equal("data", System.Text.Encoding.ASCII.GetString(wav, 36, 4));
+    }
+
+    [Fact]
+    public void A_copy_is_named_with_the_prefix_and_known_by_its_source_line()
+    {
+        Assert.Equal("poe2frens_Endgame Mapping.filter", DropFilter.CopyName("Endgame Mapping"));
+        Assert.Equal("poe2frens_a_b.filter", DropFilter.CopyName("a/b"));
+        Assert.Equal("AbCdEfGh", DropFilter.SourceIn(
+            "# PoE2 Frens: a copy of \"Endgame Mapping\"\r\n# poe2frens-source: AbCdEfGh\r\nShow\n"));
+        // A player's own filter is never taken for a copy, whatever its name says.
+        Assert.Null(DropFilter.SourceIn("# poe2frens_ in a comment\nShow\n\tBaseType == \"Divine Orb\"\n"));
     }
 }

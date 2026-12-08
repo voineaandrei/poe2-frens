@@ -27,11 +27,12 @@ sealed record FilterSound(string? BuiltIn, string? File, string? Volume)
 /// <summary>A sound file the copy plays for an item, and what must be in it (a copy of <see cref="Source"/>).</summary>
 sealed record FilterSoundFile(string FileName, FilterItem Item, FilterSound Source);
 
-/// <summary>The "(Frens)" copy of a filter: its text, the sound files it plays, and what couldn't be done.</summary>
+/// <summary>The agent's copy of a filter (poe2frens_Endgame Mapping.filter): its text, the sound files it plays, and
+/// what couldn't be done.</summary>
 sealed record FilterCopy(string Text, IReadOnlyList<FilterSoundFile> Sounds, IReadOnlyList<string> Problems);
 
 /// <summary>
-/// A PoE2 item filter, read into blocks, and what it does with one item. Used to make the "(Frens)" copy of the
+/// A PoE2 item filter, read into blocks, and what it does with one item. Used to make the agent's copy of the
 /// player's filter: the game opens a CustomAlertSound file every time it plays it, so when each counted item plays a
 /// file of its own (with the same sound in it), the agent can tell which item dropped.
 /// <para>
@@ -247,7 +248,7 @@ sealed class ItemFilter
     // ---------- The copy ----------
 
     /// <summary>
-    /// The "(Frens)" copy: <paramref name="header"/> (comment lines), a top block for each item the original treats
+    /// The copy: <paramref name="header"/> (comment lines), a top block for each item the original treats
     /// one way, then the original with twins above the blocks of the items it treats several ways.
     /// </summary>
     public FilterCopy MakeCopy(IReadOnlyList<FilterItem> items, IEnumerable<string> header)
