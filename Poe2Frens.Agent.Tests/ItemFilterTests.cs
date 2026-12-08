@@ -336,8 +336,8 @@ public sealed class ItemFilterTests
     [Fact]
     public void A_copy_is_named_with_the_prefix_and_known_by_its_source_line()
     {
-        Assert.Equal("poe2frens_Endgame Mapping.filter", DropFilter.CopyName("Endgame Mapping"));
-        Assert.Equal("poe2frens_a_b.filter", DropFilter.CopyName("a/b"));
+        Assert.Equal("Frens_Endgame Mapping.filter", DropFilter.CopyName("Endgame Mapping"));
+        Assert.Equal("Frens_a_b.filter", DropFilter.CopyName("a/b"));
         Assert.Equal("AbCdEfGh", DropFilter.SourceIn(
             "# PoE2 Frens: a copy of \"Endgame Mapping\"\r\n# poe2frens-source: AbCdEfGh\r\nShow\n"));
         // A player's own filter is never taken for a copy, whatever its name says.

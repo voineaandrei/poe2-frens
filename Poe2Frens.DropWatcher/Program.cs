@@ -4,7 +4,7 @@ using Poe2Frens.DropWatcher;
 
 // The PoE2 Frens drop watcher.
 //
-// The agent makes a copy (poe2frens_<name>.filter) of the player's item filter where each counted item (e.g. Divine Orb)
+// The agent makes a copy (Frens_<name>.filter) of the player's item filter where each counted item (e.g. Divine Orb)
 // plays a sound file of its own, poe2frens_<item>.wav. The game opens that file every time it plays it, so each open is a drop.
 // Windows reports every file open through ETW (Microsoft-Windows-Kernel-File), but listening to it needs more rights
 // than the agent has; this small service listens instead, and tells the agent each time a process opens one of our

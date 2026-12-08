@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// Keeps the copy of the player's item filter up to date ("poe2frens_Endgame Mapping.filter"; see
+/// Keeps the copy of the player's item filter up to date ("Frens_Endgame Mapping.filter"; see
 /// <see cref="ItemFilter"/> for what the copy is).
 /// The filter in use comes from the game's settings (poe2_production_Config.ini); the items the group counts come from
 /// the server (a list the admin can change at any time), with the last list kept on disk for when it can't be reached.
@@ -22,9 +22,9 @@ sealed class DropFilter : IDisposable
     static string SoundsCache => Path.Combine(AppPaths.Root, "sounds");
 
     /// <summary>Copies start with this, so they sit together in the game's list: the copy of "Endgame Mapping" is
-    /// "poe2frens_Endgame Mapping.filter". What makes a filter a copy is its <see cref="SourceTag"/> line, not its
+    /// "Frens_Endgame Mapping.filter". What makes a filter a copy is its <see cref="SourceTag"/> line, not its
     /// name.</summary>
-    const string CopyPrefix = "poe2frens_";
+    const string CopyPrefix = "Frens_";
     /// <summary>Copies used to be named "Endgame Mapping (Frens).filter"; such a copy is removed once the game stops
     /// using it.</summary>
     const string OldCopySuffix = " (Frens).filter";
@@ -232,7 +232,7 @@ sealed class DropFilter : IDisposable
         return null;
     }
 
-    /// <summary>The copy's file name: "Endgame Mapping" → "poe2frens_Endgame Mapping.filter".</summary>
+    /// <summary>The copy's file name: "Endgame Mapping" → "Frens_Endgame Mapping.filter".</summary>
     internal static string CopyName(string sourceName) => CopyPrefix + SafeFileName(sourceName) + ".filter";
 
     /// <summary>Removes copies with the old name ("X (Frens).filter"), once the game doesn't use them: the new copy
