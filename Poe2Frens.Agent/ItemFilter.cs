@@ -27,7 +27,7 @@ sealed record FilterSound(string? BuiltIn, string? File, string? Volume)
 /// <summary>A sound file the copy plays for an item, and what must be in it (a copy of <see cref="Source"/>).</summary>
 sealed record FilterSoundFile(string FileName, FilterItem Item, FilterSound Source);
 
-/// <summary>The agent's copy of a filter (Frens_Endgame Mapping.filter): its text, the sound files it plays, and
+/// <summary>The agent's copy of a filter ("(Frens)_Endgame Mapping.filter"): its text, the sound files it plays, and
 /// what couldn't be done.</summary>
 sealed record FilterCopy(string Text, IReadOnlyList<FilterSoundFile> Sounds, IReadOnlyList<string> Problems);
 

@@ -43,7 +43,7 @@ libraries, or in the usual standalone and Epic folders); set `ClientLogPath` in 
 
 The group counts some drops (now Divine Orb and Orb of Alchemy; the server's admin sets the list). Two parts:
 
-- **The filter copy.** The agent writes a copy of your item filter next to it, `Frens_<name>.filter`, and keeps
+- **The filter copy.** The agent writes a copy of your item filter next to it, `(Frens)_<name>.filter`, and keeps
   it up to date when yours changes. It looks and sounds the same, but each counted item plays a sound file of its own
   (`poe2frens_divine_orb.wav`, with the same sound in it). Select the copy once in the game's options (Game, Item
   Filter). Turn it off with `MakeDropFilter` in `config.json`.
