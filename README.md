@@ -14,14 +14,15 @@ A Windows tray app that keeps your Path of Exile 2 characters up to date on your
 2. Download `Poe2Frens-<version>-win-x64.zip` from [Releases](../../releases), unzip it and run `Poe2Frens.exe`.
    No .NET install needed. If Windows SmartScreen warns you: "More info" → "Run anyway".
 3. Enter your PoE account (`Name#1234`, as pathofexile.com shows it under My Account): click the balloon the agent
-   shows, or tray menu → "Group server and PoE account...". It's the `PoeAccount` setting in `config.json`. Your
+   shows, or tray menu → Settings → "Modify PoE account...". It's the `PoeAccount` setting in `config.json`. Your
    characters show up on the site within a minute, if they're public on pathofexile.com (My Account → Privacy).
    Saving checks the account on poe.ninja first and shows the characters it found. If poe.ninja doesn't know it, the
    window says so, with a link to your profile on pathofexile.com to check the name; "Save anyway" keeps it (a new or
    private account looks the same).
 
 That's it. The agent finds the server through Tailscale by itself, and the server recognizes you by your Tailscale account.
-It starts with Windows (you can turn that off from the tray menu).
+It starts with Windows (you can turn that off from the tray menu). Double-click the tray icon to open the site; tray
+menu → Settings → "Open config.json" for all the other settings.
 
 The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (settings, logs). Agents up to 0.4 logged in to
 pathofexile2.com; from 0.5 that login isn't needed, and the agent deletes its old browser profile (the `WebView2`
@@ -30,7 +31,8 @@ folder, with the session's cookies) at startup.
 ## Game log
 
 The game writes `logs\Client.txt` next to its exe. The agent finds it by itself (next to the running game, in Steam's
-libraries, or in the usual standalone and Epic folders); set `ClientLogPath` in `config.json` if yours is elsewhere.
+libraries, or in the usual standalone and Epic folders) and writes the path into `ClientLogPath` in `config.json`. If
+yours is elsewhere, set it there (or with Browse in the settings); if that file disappears, the agent looks again.
 
 - The first time, it reads the whole file (your history); after that, only the new lines, every 2 seconds.
   It remembers how far it got in `clientlog.json`, and moves on only once the server has the events.
@@ -66,10 +68,9 @@ A drop counts whether it falls from a monster or you drop it from your inventory
 
 The log is in `%LOCALAPPDATA%\Poe2Frens\logs`, one file per day, kept for 14 days. Tokens never appear in it.
 
-If something isn't working, use **Send logs to the server** from the tray menu. Only the last 3 days of log are sent,
-without tokens, without your Windows account name, and without cookies or any other files. The server admin can also
-request the logs; the agent then sends them by itself: at once while it's connected for shared items, otherwise when it
-connects or at the next sync.
+If something isn't working, tell the server admin: they request the logs from the server, and the agent sends them by
+itself: at once while it's connected for shared items, otherwise when it connects or at the next sync. Only the last 3
+days of log are sent, without tokens, without your Windows account name, and without cookies or any other files.
 
 **About...** in the tray menu says which build runs: the version, the git commit it was built from, since when it
 runs and from where, and the agent's state (Ctrl+C copies the text).

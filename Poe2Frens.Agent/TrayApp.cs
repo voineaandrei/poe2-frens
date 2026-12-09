@@ -20,7 +20,6 @@ sealed class TrayApp : ApplicationContext
     int _dropsSeen;   // since the agent started
     int _dropUploadFailures;
     bool _sendingDrops;
-    readonly ToolStripMenuItem _syncItem;
     readonly ToolStripMenuItem _autostartItem;
     readonly CharacterSync _sync;
     readonly GameMonitor _game;
@@ -37,6 +36,7 @@ sealed class TrayApp : ApplicationContext
     readonly ToolStripMenuItem _panelItem;
     readonly HashSet<string> _failedKeys = [];   // combinations that can't be used, so we warn only once
     SettingsForm? _settingsForm;                 // the item share settings, while open
+    UpdateForm? _updateForm;                     // the window of "Check for updates", while open
     bool _keysPaused;                            // a new key is being chosen in the settings: the keys don't act
 
     // Read once at startup and kept in memory; FileWatcher reloads it when config.json is edited by hand.
@@ -90,14 +90,14 @@ sealed class TrayApp : ApplicationContext
             Autostart.Apply(_settings.StartWithWindows);
         };
         Autostart.Apply(_settings.StartWithWindows);
-        _syncItem = new ToolStripMenuItem("Sync now", null, async (_, _) => await SyncAsync("manual"));
 
         // Item share: the overlay that shows friends' items, the feed that brings them, the key that shares yours.
         // The settings (on screen, over the game) hold the rest: what to show, for how long, where and how big.
         _overlay = new ItemOverlay(() => _settings, ChangeSettings, _keys);
         _overlay.LayoutDone += () => ToggleSettings(open: true);   // back to the settings the layout was opened from
         _feed = new ItemFeed(() => _settings, OnSharedEvent, OnServerMessage, OnFeedConnected);
-        _gameLog = new ClientLog(() => _settings, names => _ui.Post(_ => OnUnknownCharacters(names), null));
+        _gameLog = new ClientLog(() => _settings, names => _ui.Post(_ => OnUnknownCharacters(names), null),
+            path => _ui.Post(_ => ChangeSettings(s => s.ClientLogPath = path), null));
         _panelItem = new ToolStripMenuItem("Settings...", null, (_, _) => ToggleSettings(open: true));
         var itemsMenu = new ToolStripMenuItem("Item share");
         itemsMenu.DropDownItems.AddRange(
@@ -107,20 +107,25 @@ sealed class TrayApp : ApplicationContext
             new ToolStripMenuItem("Hide the overlay now", null, (_, _) => _overlay.HideNow()),
         ]);
 
+        // The group server is found through Tailscale by the agent itself; its address stays in config.json only.
+        var settingsMenu = new ToolStripMenuItem("Settings");
+        settingsMenu.DropDownItems.AddRange(
+        [
+            new ToolStripMenuItem("Open config.json", null, (_, _) => OpenPath(AppPaths.ConfigFile)),
+            new ToolStripMenuItem("Modify PoE account...", null, async (_, _) => await SetupAndSyncAsync()),
+        ]);
+
+        // The site opens with a double-click on the icon; the admin asks for the logs from the server.
         var menu = new ContextMenuStrip();
         menu.Items.AddRange(
         [
             _statusItem,
             new ToolStripSeparator(),
-            _syncItem,
             itemsMenu,
             dropsMenu,
-            new ToolStripMenuItem("Open the site", null, (_, _) => OpenSite()),
-            new ToolStripMenuItem("Group server and PoE account...", null, async (_, _) => await SetupAndSyncAsync()),
+            settingsMenu,
             new ToolStripMenuItem("Open the data folder", null, (_, _) => OpenPath(AppPaths.Root)),
-            new ToolStripMenuItem("Send logs to the server", null, async (_, _) => await SendLogsAsync()),
             new ToolStripMenuItem($"Check for updates (you have v{Updater.Current.ToString(3)})", null, async (_, _) => await CheckForUpdateAsync(manual: true)),
-            new ToolStripMenuItem("Settings (config.json)", null, (_, _) => OpenPath(AppPaths.ConfigFile)),
             _autostartItem,
             new ToolStripSeparator(),
             new ToolStripMenuItem("About...", null, (_, _) => MessageBox.Show(
@@ -262,28 +267,37 @@ sealed class TrayApp : ApplicationContext
     /// </summary>
     async Task CheckForUpdateAsync(bool manual)
     {
-        if (_updating) return;
+        // From the menu, a window always answers (Windows may hide the balloons); the automatic check stays quiet.
+        var window = manual ? ShowUpdateWindow() : null;
+        if (_updating)
+        {
+            // The window already shows that check, or this one says the automatic check is running.
+            if (window is { Working: false })
+                window.Done("An update is already being checked or installed; the agent restarts by itself if there's a new version.");
+            return;
+        }
         if (_syncing)
         {
-            if (manual) _tray.ShowBalloonTip(3000, "PoE2 Frens", "Busy syncing; try again in a moment.", ToolTipIcon.Info);
+            if (manual) window!.Done("Busy syncing with the server; try again in a moment.");
             else Arm(_updateCheck, BusyRetry);
             return;
         }
         _updating = true;
         Arm(_updateCheck, UpdateCheckInterval);
+        window?.Busy("Checking for updates...");
         try
         {
             var release = await Updater.FindNewerAsync();
             if (release is null)
             {
-                if (manual) _tray.ShowBalloonTip(3000, "PoE2 Frens", $"You have the latest version (v{Updater.Current.ToString(3)}).", ToolTipIcon.Info);
+                window?.Done($"You have the latest version (v{Updater.Current.ToString(3)}).");
                 return;
             }
 
             Log.Info($"Update: {release.Tag} is available (running v{Updater.Current}).");
             if (!Updater.CanInstall)
             {
-                if (manual) _tray.ShowBalloonTip(5000, "PoE2 Frens", $"{release.Tag} is available. This is a dev build, so it doesn't update itself.", ToolTipIcon.Info);
+                window?.Done($"{release.Tag} is available. This is a dev build, so it doesn't update itself.");
                 return;
             }
             if (!manual && !_settings.AutoUpdate)
@@ -295,8 +309,13 @@ sealed class TrayApp : ApplicationContext
             }
 
             _statusItem.Text = $"Downloading {release.Tag}...";
-            var folder = await Updater.DownloadAsync(release);
+            window?.Progress($"Downloading {release.Tag}...", 0);
+            var progress = window is null ? null
+                : new Progress<double>(done => window.Progress($"Downloading {release.Tag}... {done:P0}", done));
+            var folder = await Updater.DownloadAsync(release, progress);
             Log.Info($"Update: {release.Tag} downloaded and verified; restarting.");
+            window?.Busy($"Installing {release.Tag}; the agent restarts in a moment.");
+            window?.Refresh();
             Updater.Install(folder);
             ExitThread();
         }
@@ -305,7 +324,7 @@ sealed class TrayApp : ApplicationContext
             Log.Error("Update failed", ex);
             Arm(_updateCheck, UpdateRetryInterval);
             _statusItem.Text = "Update failed (see the log)";
-            if (manual) _tray.ShowBalloonTip(5000, "PoE2 Frens", $"The update failed: {ex.Message}", ToolTipIcon.Warning);
+            window?.Done($"The update failed: {ex.Message}", problem: true);
         }
         finally
         {
@@ -313,12 +332,24 @@ sealed class TrayApp : ApplicationContext
         }
     }
 
+    /// <summary>The "Check for updates" window: the one already open, brought to the front, or a new one.</summary>
+    UpdateForm ShowUpdateWindow()
+    {
+        if (_updateForm is null || _updateForm.IsDisposed)
+        {
+            _updateForm = new UpdateForm();
+            _updateForm.FormClosed += (_, _) => { _updateForm?.Dispose(); _updateForm = null; };
+            _updateForm.Show();
+        }
+        _updateForm.Activate();
+        return _updateForm;
+    }
+
     /// <summary>Syncs with the group server; false if it couldn't start now (busy).</summary>
     async Task<bool> SyncAsync(string reason)
     {
         if (_syncing || _updating) return false;
         _syncing = true;
-        _syncItem.Enabled = false;
         _statusItem.Text = "Syncing...";
         Log.Info($"Sync ({reason})");
         var started = DateTime.UtcNow;
@@ -337,7 +368,7 @@ sealed class TrayApp : ApplicationContext
                 case SyncStatus.NoPoeAccount:
                     // The server reads the characters from poe.ninja by the PoE account: the setting, sent each round.
                     _statusItem.Text = "Your characters aren't on the site yet: set your PoE account";
-                    Log.Warn("No PoE account yet: set it in 'Group server and PoE account...' (or PoeAccount in config.json).");
+                    Log.Warn("No PoE account yet: set it in Settings, 'Modify PoE account...' (or PoeAccount in config.json).");
                     if (!_announcedNoAccount && result.AccountMessage is null)
                         _tray.ShowBalloonTip(10000, AccountBalloon,
                             "Your characters come to the site from poe.ninja. Click here to enter your PoE account (Name#1234).", ToolTipIcon.Info);
@@ -365,17 +396,9 @@ sealed class TrayApp : ApplicationContext
             // A failed sync counts too, so the next alarm waits a full interval instead of retrying at once.
             _lastSyncUtc = DateTime.UtcNow;
             _syncing = false;
-            _syncItem.Enabled = true;
             SchedulePeriodicSync();   // counted from this sync, whatever started it
         }
         return true;
-    }
-
-    async Task SendLogsAsync()
-    {
-        var problem = await LogUpload.SendAsync(_settings, "from the menu");
-        _tray.ShowBalloonTip(4000, "PoE2 Frens", problem ?? "Logs sent to the group server.",
-            problem is null ? ToolTipIcon.Info : ToolTipIcon.Warning);
     }
 
     /// <summary>The icon with a warning badge while the server is down. The balloon only shows on a change, not on every sync.</summary>

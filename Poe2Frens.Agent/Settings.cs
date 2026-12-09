@@ -46,7 +46,7 @@ sealed class Settings
         ], s => s.FriendName),
         (nameof(PoeAccount), [
             "Your Path of Exile account, as Name#1234 (pathofexile.com shows it under My Account; so does poe.ninja).",
-            "The group server reads your characters from poe.ninja with it. Easier from 'Group server and PoE account...'.",
+            "The group server reads your characters from poe.ninja with it. Easier from the menu: Settings, 'Modify PoE account...'.",
         ], s => s.PoeAccount),
         (nameof(StartWithWindows), [
             "true = the agent starts with Windows. Easier from the 'Start with Windows' item in the menu;",
@@ -96,7 +96,8 @@ sealed class Settings
             "true = when a friend is the first to reach a level or a zone, it shows up on your screen (with AllowItemOverlays on).",
         ], s => s.ShowFirsts),
         (nameof(ClientLogPath), [
-            "Where the game's Client.txt is. Empty = the agent finds it (next to the running game, or in Steam's folders).",
+            "Where the game's Client.txt is. The agent finds it by itself (next to the running game, or in Steam's folders)",
+            "and writes it here. Empty, or a file that isn't there = the agent looks for it again.",
         ], s => s.ClientLogPath),
         (nameof(MakeDropFilter), [
             "true = the agent writes a copy of your item filter, \"(Frens)_<name>.filter\", next to it. It looks and sounds",

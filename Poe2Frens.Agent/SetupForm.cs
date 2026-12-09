@@ -3,8 +3,8 @@ using System.Diagnostics;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// The PoE account (the server reads the characters from poe.ninja with it) and the server address, for the rare case
-/// when the automatic Tailscale search doesn't find it (empty = the agent searches by itself).
+/// The PoE account (the server reads the characters from poe.ninja with it). The server address isn't here: the agent
+/// finds the server through Tailscale by itself (ServerUrl in config.json for the rare case it can't).
 /// A new or changed account is checked with poe.ninja (through the server) before it's saved: the window shows the
 /// characters found, or warns when poe.ninja doesn't know it and saves only on a second click ("Save anyway"), with a
 /// link to the friend's profile on pathofexile.com to check the name.
@@ -13,7 +13,6 @@ sealed class SetupForm : Form
 {
     readonly Settings _settings;
     readonly TextBox _account = new() { Width = 340, PlaceholderText = "Name#1234" };
-    readonly TextBox _server = new() { Width = 340, PlaceholderText = "automatic (through Tailscale)" };
     readonly Label _status = new() { AutoSize = true, MaximumSize = new Size(340, 0) };
     readonly Button _save = new() { Text = "Save", AutoSize = true };
     readonly Button _cancel = new() { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -24,7 +23,7 @@ sealed class SetupForm : Form
     public SetupForm(Settings settings)
     {
         _settings = settings;
-        Text = "PoE2 Frens — group server and PoE account";
+        Text = "PoE2 Frens — PoE account";
         Icon = AppIcon.Value;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
@@ -35,7 +34,6 @@ sealed class SetupForm : Form
         Font = new Font("Segoe UI", 10f);
 
         _account.Text = settings.PoeAccount;
-        _server.Text = settings.ServerUrl;
         _status.Text = string.IsNullOrWhiteSpace(settings.FriendName)
             ? "Not connected to the server yet."
             : $"Connected as {settings.FriendName}.";
@@ -52,18 +50,8 @@ sealed class SetupForm : Form
             MaximumSize = new Size(340, 0),
             ForeColor = SystemColors.GrayText,
             Text = "With the #1234, as pathofexile.com shows it under My Account. The site gets your characters from poe.ninja with it.",
-            Margin = new Padding(0, 2, 0, 16),
+            Margin = new Padding(0, 2, 0, 12),
         });
-        layout.Controls.Add(new Label
-        {
-            AutoSize = true,
-            MaximumSize = new Size(340, 0),
-            Text = "Usually there's nothing to fill in: the agent finds the server through Tailscale by itself. " +
-                   "Leave empty for automatic search.",
-            Margin = new Padding(0, 0, 0, 12),
-        });
-        layout.Controls.Add(new Label { Text = "Server address", AutoSize = true });
-        layout.Controls.Add(_server);
         layout.Controls.Add(_status);
         layout.Controls.Add(_profile);
         layout.Controls.Add(buttons);
@@ -102,7 +90,6 @@ sealed class SetupForm : Form
     async Task SaveAsync()
     {
         if (_saved) { DialogResult = DialogResult.OK; return; }
-        var url = Settings.NormalizeServerUrl(_server.Text);
         var account = _account.Text.Trim();
         if (account.Length > 0 && !CharacterSync.IsPoeAccount(account))
         {
@@ -116,14 +103,11 @@ sealed class SetupForm : Form
         UseWaitCursor = true;
         _status.ForeColor = SystemColors.ControlText;
         _status.Text = "Checking...";
-        var oldUrl = _settings.ServerUrl;
         try
         {
             // The account goes into the settings only once it's accepted: EnsureAsync may save them (a server found).
-            _settings.ServerUrl = url;
             if (await ServerLink.EnsureAsync(_settings) is { } problem)
             {
-                _settings.ServerUrl = oldUrl;
                 Say(problem, Color.Firebrick);
                 return;
             }

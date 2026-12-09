@@ -73,8 +73,9 @@ static class Updater
         return null;
     }
 
-    /// <summary>Downloads the zip, checks its SHA-256 and unpacks it. Returns the folder holding the new exe.</summary>
-    public static async Task<string> DownloadAsync(Release release, CancellationToken ct = default)
+    /// <summary>Downloads the zip, checks its SHA-256 and unpacks it. Returns the folder holding the new exe.
+    /// Progress gets how much is downloaded, from 0 to 1 (only when the server says the size).</summary>
+    public static async Task<string> DownloadAsync(Release release, IProgress<double>? progress = null, CancellationToken ct = default)
     {
         if (Directory.Exists(AppPaths.Update)) Directory.Delete(AppPaths.Update, recursive: true);
         Directory.CreateDirectory(AppPaths.Update);
@@ -83,8 +84,18 @@ static class Updater
         using (var response = await Http.GetAsync(release.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
         {
             response.EnsureSuccessStatusCode();
+            var total = response.Content.Headers.ContentLength ?? 0;
+            await using var source = await response.Content.ReadAsStreamAsync(ct);
             await using var file = File.Create(zip);
-            await response.Content.CopyToAsync(file, ct);
+            var buffer = new byte[256 * 1024];
+            long done = 0;
+            int read;
+            while ((read = await source.ReadAsync(buffer, ct)) > 0)
+            {
+                await file.WriteAsync(buffer.AsMemory(0, read), ct);
+                done += read;
+                if (total > 0) progress?.Report((double)done / total);
+            }
         }
 
         string hash;

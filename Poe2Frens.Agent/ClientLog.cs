@@ -21,7 +21,7 @@ sealed record LogEvent(string Character, string Type, string At, string Value, s
 /// (clientlog.json), and moves on only once the server has the events.
 /// Only these parsed events leave the PC: never chat lines, other players' names or server addresses.
 /// </summary>
-sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> unknownCharacters)
+sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> unknownCharacters, Action<string> pathFound)
 {
     const int ChunkBytes = 4 * 1024 * 1024;
     const int BatchSize = 500;
@@ -38,6 +38,9 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
     string? _path;
     DateTime _nextFindUtc;
     bool _announcedPath;
+    string? _reported;      // the path last written into config.json (or read from it)
+    string? _lastSet;       // the last non-empty ClientLogPath seen: once it's emptied, the search starts again
+    string? _missing;       // a ClientLogPath that isn't there, logged once
     string? _sendProblem;   // the last problem logged, so a server that stays down isn't logged every 30 s
     int _failures;          // sends in a row the server didn't take, for the wait before the next one
 
@@ -265,17 +268,47 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
 
     // ---------- Finding Client.txt ----------
 
+    /// <summary>
+    /// The ClientLogPath setting when that file is there. Otherwise it looks for Client.txt (at most once a minute)
+    /// and writes what it found into config.json, so the file says where it is. An emptied setting (the "Automatic"
+    /// button, or by hand) means: look again now.
+    /// </summary>
     string? FindPath(Settings s)
     {
-        if (s.ClientLogPath.Length > 0) return File.Exists(s.ClientLogPath) ? s.ClientLogPath : null;
-        if (_path is not null && File.Exists(_path)) return _path;
-        if (DateTime.UtcNow < _nextFindUtc) return null;
-        _nextFindUtc = DateTime.UtcNow + FindAgain;
+        var set = s.ClientLogPath;
+        if (set.Length > 0)
+        {
+            _lastSet = set;
+            if (File.Exists(set)) { _path = set; _reported = set; return set; }
+            if (_missing != set)
+            {
+                _missing = set;
+                Log.Warn($"Game log: ClientLogPath in config.json ({set}) isn't there; looking for Client.txt.");
+            }
+        }
+        else if (_lastSet is not null)
+        {
+            _lastSet = null;
+            _path = null;
+            _reported = null;
+            _nextFindUtc = default;
+        }
 
-        _path = Candidates().FirstOrDefault(File.Exists);
-        if (_path is not null) Log.Info($"Game log found: {_path}");
-        else if (!_announcedPath) Log.Info("Game log: Client.txt not found yet (it's found once the game runs).");
-        _announcedPath = true;
+        if (_path is null || !File.Exists(_path))
+        {
+            if (DateTime.UtcNow < _nextFindUtc) return null;
+            _nextFindUtc = DateTime.UtcNow + FindAgain;
+            _path = Candidates().FirstOrDefault(File.Exists);
+            if (_path is not null) Log.Info($"Game log found: {_path}");
+            else if (!_announcedPath) Log.Info("Game log: Client.txt not found yet (it's found once the game runs).");
+            _announcedPath = true;
+            if (_path is null) return null;
+        }
+        if (!string.Equals(_path, _reported, StringComparison.OrdinalIgnoreCase))
+        {
+            _reported = _path;
+            pathFound(_path);
+        }
         return _path;
     }
 
