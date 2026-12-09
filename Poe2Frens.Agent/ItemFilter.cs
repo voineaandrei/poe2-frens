@@ -40,7 +40,9 @@ sealed record FilterCopy(string Text, IReadOnlyList<FilterSoundFile> Sounds, IRe
 /// that item, but the sound comes from the item's own file. When the original treats the item differently depending
 /// on things known only at the drop (stack size, area level), one block can't say it all; then each block that may
 /// catch the item gets a twin right above it: the same conditions and look, only for that item, with its own file.
-/// Either way the player sees and hears exactly what the original filter does.
+/// Either way the player sees and hears exactly what the original filter does, with one exception: the game plays no
+/// sound for a hidden item, so where the original hides a counted item, the copy shows it small and plain, with a
+/// quiet sound (<see cref="PlainBlock"/>).
 /// </para>
 /// </summary>
 sealed class ItemFilter
@@ -272,9 +274,9 @@ sealed class ItemFilter
             var outcomes = Outcomes(item);
             if (outcomes is { Count: 1 } && outcomes[0] is var only)
             {
-                if (!only.Visibility.Equals("Show", StringComparison.OrdinalIgnoreCase) && !only.Visibility.Equals("Minimal", StringComparison.OrdinalIgnoreCase))
+                if (IsHide(only.Visibility))
                 {
-                    problems.Add($"{item.Name}: your filter hides it, so its drops can't be counted.");
+                    top.AddRange(PlainBlock(item, [], FileFor(item, QuietSound), proceed: false));
                     continue;
                 }
                 if (SoundOf(only.Actions.FirstOrDefault(IsSound)) is { } sound && UnsupportedSound(sound) is { } why)
@@ -296,12 +298,9 @@ sealed class ItemFilter
                 catching.Add(block);
                 if (match == Match.Yes && !block.Continue) break;
             }
-            if (catching.All(b => b.Visibility.Equals("Hide", StringComparison.OrdinalIgnoreCase)))
-            {
-                problems.Add($"{item.Name}: your filter hides it, so its drops can't be counted.");
-                continue;
-            }
-            var unsupported = catching.SelectMany(b => b.Actions.Where(IsSound)).Select(r => UnsupportedSound(SoundOf(r))).FirstOrDefault(w => w is not null);
+            // A hiding block's own sound never plays (the copy shows the item plainly, with a quiet sound), so it doesn't matter.
+            var unsupported = catching.Where(b => !IsHide(b.Visibility)).SelectMany(b => b.Actions.Where(IsSound))
+                .Select(r => UnsupportedSound(SoundOf(r))).FirstOrDefault(w => w is not null);
             if (unsupported is not null)
             {
                 problems.Add($"{item.Name}: {unsupported}");
@@ -311,8 +310,15 @@ sealed class ItemFilter
             foreach (var block in catching)
             {
                 if (!twins.TryGetValue(block.Start, out var list)) twins[block.Start] = list = [];
+                if (IsHide(block.Visibility))
+                {
+                    // Its quiet sound also replaces a sound a Continue block above may have set.
+                    list.AddRange(PlainBlock(item, block.Conditions.Where(c => !c.Keyword.Equals("BaseType", StringComparison.OrdinalIgnoreCase)),
+                        FileFor(item, QuietSound), block.Continue));
+                    continue;
+                }
                 var hasSound = block.Actions.Any(IsSound);
-                var silent = !hasSound && !soundBefore && !block.Continue && !block.Visibility.Equals("Hide", StringComparison.OrdinalIgnoreCase)
+                var silent = !hasSound && !soundBefore && !block.Continue
                     ? FileFor(item, FilterSound.None)
                     : null;
                 list.AddRange(Twin(item, block, rule => FileFor(item, SoundOf(rule)), silent));
@@ -362,6 +368,38 @@ sealed class ItemFilter
         if (block.Continue) yield return "\tContinue";
         yield return "";
     }
+
+    /// <summary>
+    /// What the copy does with a counted item where the original hides it. The game plays no sound at all for a hidden
+    /// item (tested in the game), so a hidden drop can't be counted; the copy shows it instead, small and plain, with
+    /// no drop sound and a <see cref="QuietSound"/> from its own file. <paramref name="conditions"/> are the hiding
+    /// block's own (stack size, area level...), for a twin; none for a top block.
+    /// </summary>
+    IEnumerable<string> PlainBlock(FilterItem item, IEnumerable<Rule> conditions, string file, bool proceed)
+    {
+        yield return $"Show # PoE2 Frens: {item.Name} (your filter hides it: shown plainly, so it can be counted)";
+        yield return $"\tBaseType == \"{item.Name}\"";
+        foreach (var condition in conditions) yield return "\t" + RuleText(condition);
+        foreach (var line in PlainLook) yield return "\t" + line;
+        yield return "\t" + SoundLine(file, QuietSound.Volume);
+        if (proceed) yield return "\tContinue";
+        yield return "";
+    }
+
+    /// <summary>The sound of an item the original hides: built-in sound 2 at volume 1 (of 300): barely heard, it only has to be opened.</summary>
+    static readonly FilterSound QuietSound = new("2", null, "1");
+
+    /// <summary>The look of an item the original hides: small, grey, nothing to notice.</summary>
+    static readonly string[] PlainLook =
+    [
+        "SetFontSize 25",
+        "SetTextColor 150 150 150 200",
+        "SetBorderColor 80 80 80 200",
+        "SetBackgroundColor 0 0 0 150",
+        "DisableDropSound True",
+    ];
+
+    static bool IsHide(string visibility) => visibility.Equals("Hide", StringComparison.OrdinalIgnoreCase);
 
     static string SoundLine(string file, string? volume) =>
         $"CustomAlertSound \"{file}\"" + (volume is { Length: > 0 } ? " " + volume : "");

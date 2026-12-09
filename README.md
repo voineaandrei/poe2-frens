@@ -50,8 +50,10 @@ The group counts some drops (now Divine Orb and Orb of Alchemy; the server's adm
 
 - **The filter copy.** The agent writes a copy of your item filter next to it, `(Frens)_<name>.filter`, and keeps
   it up to date when yours changes. It looks and sounds the same, but each counted item plays a sound file of its own
-  (`poe2frens_divine_orb.wav`, with the same sound in it). Select the copy once in the game's options (Game, Item
-  Filter). Turn it off with `MakeDropFilter` in `config.json`.
+  (`poe2frens_divine_orb.wav`, with the same sound in it). The game plays no sound for a hidden item, so where your
+  filter hides a counted item (e.g. Scroll of Wisdom in high maps), the copy shows it small and grey, with a quiet sound, and
+  it's counted. Select the copy once in the game's options (Game, Item Filter). Turn it off with `MakeDropFilter` in
+  `config.json`.
 - **The drop watcher** (`Poe2Frens.DropWatcher.exe`, in the zip). The game opens a sound file every time it plays it,
   so each open is a drop. Seeing which program opens a file needs admin rights (Windows' ETW), which the agent doesn't
   have, so a small Windows service does it: install it from the tray menu (Drops, "Install the drop watcher"), and

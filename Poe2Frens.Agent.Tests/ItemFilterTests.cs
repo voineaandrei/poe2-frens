@@ -232,16 +232,98 @@ public sealed class ItemFilterTests
     }
 
     [Fact]
-    public void Hidden_item_is_a_problem_and_gets_no_block()
+    public void Hidden_item_is_shown_plainly_with_a_quiet_sound()
     {
+        // The game plays nothing for a hidden item, so the copy shows it instead, to count it.
         var copy = Copy("""
             Hide
             	Class "Stackable Currency"
+            	PlayAlertSound 3
             """, Alchemy);
 
-        Assert.Empty(copy.Sounds);
-        Assert.Contains(copy.Problems, p => p.StartsWith("Orb of Alchemy:") && p.Contains("hides"));
-        Assert.DoesNotContain("PoE2 Frens: Orb of Alchemy", copy.Text);
+        Assert.Empty(copy.Problems);
+        Assert.Equal(new FilterSound("2", null, "1"), Assert.Single(copy.Sounds).Source);
+        Has("""
+            Show # PoE2 Frens: Orb of Alchemy (your filter hides it: shown plainly, so it can be counted)
+            	BaseType == "Orb of Alchemy"
+            	SetFontSize 25
+            	SetTextColor 150 150 150 200
+            	SetBorderColor 80 80 80 200
+            	SetBackgroundColor 0 0 0 150
+            	DisableDropSound True
+            	CustomAlertSound "poe2frens_orb_of_alchemy.wav" 1
+            """, copy.Text);
+    }
+
+    [Fact]
+    public void Item_hidden_only_in_high_areas_is_shown_plainly_there()
+    {
+        // Early Mapping: Scroll of Wisdom shows up to area level 64 and is hidden above.
+        var wisdom = new FilterItem("Scroll of Wisdom", "Stackable Currency");
+        var copy = Copy("""
+            Show # $tier->wisdom
+            	Class == "Stackable Currency"
+            	BaseType == "Scroll of Wisdom"
+            	AreaLevel <= 64
+            	SetFontSize 35
+
+            Hide # $tier->supplieslow
+            	Class == "Incubators" "Stackable Currency"
+            	BaseType == "Scroll of Wisdom" "Transmutation Shard"
+            	SetFontSize 35
+            """, wisdom);
+
+        Assert.Empty(copy.Problems);
+        Assert.Equal([FilterSound.None, new FilterSound("2", null, "1")], copy.Sounds.Select(s => s.Source));
+        // Low areas: as the original, with its silent file.
+        Has("""
+            Show # PoE2 Frens: Scroll of Wisdom (as the block below)
+            	BaseType == "Scroll of Wisdom"
+            	Class == "Stackable Currency"
+            	AreaLevel <= 64
+            	SetFontSize 35
+            	CustomAlertSound "poe2frens_scroll_of_wisdom.wav"
+            """, copy.Text);
+        // High areas: shown plainly above the hiding block, its conditions kept, no Continue, a quiet sound.
+        Has("""
+            Show # PoE2 Frens: Scroll of Wisdom (your filter hides it: shown plainly, so it can be counted)
+            	BaseType == "Scroll of Wisdom"
+            	Class == "Incubators" "Stackable Currency"
+            	SetFontSize 25
+            	SetTextColor 150 150 150 200
+            	SetBorderColor 80 80 80 200
+            	SetBackgroundColor 0 0 0 150
+            	DisableDropSound True
+            	CustomAlertSound "poe2frens_scroll_of_wisdom.2.wav" 1
+
+            Hide # $tier->supplieslow
+            """, copy.Text);
+        Assert.DoesNotContain("Hide # PoE2 Frens", copy.Text);
+    }
+
+    [Fact]
+    public void A_hiding_continue_block_replaces_a_sound_set_above()
+    {
+        // The original plays nothing (hidden); the copy, which shows the item, plays only its quiet sound.
+        var copy = Copy("""
+            Show
+            	Class "Stackable Currency"
+            	PlayAlertSound 6
+            	Continue
+
+            Hide
+            	BaseType "Alchemy"
+            	StackSize < 5
+            	Continue
+            """, Alchemy);
+
+        Has("""
+            	StackSize < 5
+            	SetFontSize 25
+            """, copy.Text);
+        var plain = copy.Text[copy.Text.IndexOf("shown plainly", StringComparison.Ordinal)..];
+        Assert.Contains("CustomAlertSound", plain[..plain.IndexOf("Continue", StringComparison.Ordinal)]);
+        Assert.Equal(new FilterSound("2", null, "1"), copy.Sounds.Single(s => plain.Contains(s.FileName)).Source);
     }
 
     [Fact]

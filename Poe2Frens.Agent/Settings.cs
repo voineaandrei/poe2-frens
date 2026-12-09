@@ -102,7 +102,8 @@ sealed class Settings
         (nameof(MakeDropFilter), [
             "true = the agent writes a copy of your item filter, \"(Frens)_<name>.filter\", next to it. It looks and sounds",
             "the same, but the items the group counts (e.g. Divine Orb) play a sound file of their own, so the agent knows",
-            "what dropped. Select the copy once in the game's options. It's rebuilt when your filter changes.",
+            "what dropped; a counted item your filter hides is shown small and grey instead. Select the copy once in the",
+            "game's options. It's rebuilt when your filter changes.",
         ], s => s.MakeDropFilter),
     ];
 

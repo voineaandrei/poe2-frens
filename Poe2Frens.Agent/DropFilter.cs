@@ -119,6 +119,7 @@ sealed class DropFilter : IDisposable
             $"# PoE2 Frens: a copy of \"{sourceName}\", made by the PoE2 Frens agent. It's rebuilt when the original changes,",
             "# so edit the original, not this file. It looks and sounds the same; these items play a sound file of their own,",
             $"# so the agent can count their drops: {names}.",
+            "# Where the original hides one of them, the copy shows it small and grey, with a quiet sound: a hidden item plays nothing.",
             SourceTag + source,
         ];
         var copy = ItemFilter.Parse(sourceText).MakeCopy(_items, header);
