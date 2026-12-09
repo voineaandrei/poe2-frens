@@ -57,7 +57,9 @@ sealed class TrayApp : ApplicationContext
     static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(6);
     static readonly TimeSpan UpdateRetryInterval = TimeSpan.FromHours(1);
     static readonly TimeSpan BusyRetry = TimeSpan.FromMinutes(1);
-    static readonly TimeSpan DropsDelay = TimeSpan.FromSeconds(30);        // a burst of drops goes in one request
+    // Short, so the site and the bounties hear of a drop almost at once; drops within it still go in one request.
+    static readonly TimeSpan DropsDelay = TimeSpan.FromSeconds(3);
+    static readonly TimeSpan DropsRetryFirst = TimeSpan.FromSeconds(30);   // the server didn't answer: then longer each time
     static readonly TimeSpan DropsRetryMax = TimeSpan.FromMinutes(10);
 
     public TrayApp(Version? updatedFrom)
@@ -467,7 +469,7 @@ sealed class TrayApp : ApplicationContext
                 return;
             }
             _dropUploadFailures++;
-            var wait = reply.Retry ? ServerApi.Backoff(_dropUploadFailures, DropsDelay, DropsRetryMax) : DropsRetryMax;
+            var wait = reply.Retry ? ServerApi.Backoff(_dropUploadFailures, DropsRetryFirst, DropsRetryMax) : DropsRetryMax;
             Log.Warn($"Drops: not sent ({reply.Error}); {_dropQueue.Count} wait in drops.json, next try in {wait.TotalSeconds:0} s.");
             Arm(_dropsUpload, wait);
         }

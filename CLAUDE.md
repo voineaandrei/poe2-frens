@@ -19,7 +19,7 @@ this one, in `../server`.
 - `GameMonitor`: the game's start comes from Client.txt (`***** LOG FILE OPENING *****`), its end from Windows (the
   process's Exited event). Only without a game log does it look for the game, once a minute.
 - `TrayApp` has one alarm (one-shot timer) per job: the periodic sync with the server, the update check (6 h), the
-  drops upload (30 s after a drop). Don't add a polling loop for these.
+  drops upload (3 s after a drop). Don't add a polling loop for these.
 - Client.txt itself is still read every 2 s: the game keeps it open, and Windows doesn't reliably report its appends.
 - `DropFilter` rebuilds the copy of the item filter (`(Frens)_<name>.filter`) when the game's settings or the filter
   change (`FileWatcher` on the game's Documents folder), when the server says the counted items changed (`drop-items`
