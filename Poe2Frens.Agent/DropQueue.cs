@@ -49,7 +49,10 @@ sealed class DropQueue
     {
         if (_drops.Count == 0 || settings.ServerUrl.Length == 0) return null;
         var batch = _drops.Take(MaxPerRequest).ToList();
-        var reply = await ServerApi.PostJsonAsync(settings, "/api/drops", new { drops = batch }, ServerApi.Default);
+        // sentAt: this PC's clock now. The server moves the drops' times by its own clock's difference, so a PC clock that is
+        // off doesn't move a drop before or after a bounty (the server README, POST /api/drops).
+        var sentAt = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+        var reply = await ServerApi.PostJsonAsync(settings, "/api/drops", new { drops = batch, sentAt }, ServerApi.Default);
         if (!reply.Ok) return reply;
         var received = (reply.Body?["received"] as JsonArray ?? [])
             .Select(n => n?.GetValue<string>()).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
