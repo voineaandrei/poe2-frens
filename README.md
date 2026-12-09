@@ -16,6 +16,9 @@ A Windows tray app that keeps your Path of Exile 2 characters up to date on your
 3. Enter your PoE account (`Name#1234`, as pathofexile.com shows it under My Account): click the balloon the agent
    shows, or tray menu → "Group server and PoE account...". It's the `PoeAccount` setting in `config.json`. Your
    characters show up on the site within a minute, if they're public on pathofexile.com (My Account → Privacy).
+   Saving checks the account on poe.ninja first and shows the characters it found. If poe.ninja doesn't know it, the
+   window says so, with a link to your profile on pathofexile.com to check the name; "Save anyway" keeps it (a new or
+   private account looks the same).
 
 That's it. The agent finds the server through Tailscale by itself, and the server recognizes you by your Tailscale account.
 It starts with Windows (you can turn that off from the tray menu).
@@ -65,7 +68,8 @@ The log is in `%LOCALAPPDATA%\Poe2Frens\logs`, one file per day, kept for 14 day
 
 If something isn't working, use **Send logs to the server** from the tray menu. Only the last 3 days of log are sent,
 without tokens, without your Windows account name, and without cookies or any other files. The server admin can also
-request the logs; the agent then sends them by itself at the next sync.
+request the logs; the agent then sends them by itself: at once while it's connected for shared items, otherwise when it
+connects or at the next sync.
 
 **About...** in the tray menu says which build runs: the version, the git commit it was built from, since when it
 runs and from where, and the agent's state (Ctrl+C copies the text).

@@ -35,7 +35,7 @@ sealed class DropFilter : IDisposable
     readonly Func<Settings> _settings;
     readonly List<FileWatcher> _watchers = [];
     IReadOnlyList<FilterItem>? _items;
-    bool _busy, _again;
+    bool _busy, _again, _againFetch;
     readonly HashSet<string> _announced = [];   // copies we already told the user to select, this run
     readonly HashSet<int> _soundsFetched = [];  // built-in sounds already asked from the server, this run
 
@@ -71,7 +71,7 @@ sealed class DropFilter : IDisposable
     /// again (it may have changed). Runs on the UI thread; a call while one runs makes it run once more.</summary>
     public async Task RefreshAsync(string reason, bool fetchItems = false)
     {
-        if (_busy) { _again = true; return; }
+        if (_busy) { _again = true; _againFetch |= fetchItems; return; }
         _busy = true;
         try
         {
@@ -79,7 +79,9 @@ sealed class DropFilter : IDisposable
             {
                 _again = false;
                 await RunAsync(reason, fetchItems);
-                fetchItems = false;
+                // A call that came meanwhile runs once more, asking the server again if any of them asked.
+                fetchItems = _againFetch;
+                _againFetch = false;
             } while (_again);
         }
         catch (Exception ex)

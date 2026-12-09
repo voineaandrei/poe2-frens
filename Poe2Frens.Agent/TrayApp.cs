@@ -96,7 +96,7 @@ sealed class TrayApp : ApplicationContext
         // The settings (on screen, over the game) hold the rest: what to show, for how long, where and how big.
         _overlay = new ItemOverlay(() => _settings, ChangeSettings, _keys);
         _overlay.LayoutDone += () => ToggleSettings(open: true);   // back to the settings the layout was opened from
-        _feed = new ItemFeed(() => _settings, OnSharedEvent);
+        _feed = new ItemFeed(() => _settings, OnSharedEvent, OnServerMessage, OnFeedConnected);
         _gameLog = new ClientLog(() => _settings, names => _ui.Post(_ => OnUnknownCharacters(names), null));
         _panelItem = new ToolStripMenuItem("Settings...", null, (_, _) => ToggleSettings(open: true));
         var itemsMenu = new ToolStripMenuItem("Item share");
@@ -504,6 +504,27 @@ sealed class TrayApp : ApplicationContext
     // ---------- Item share ----------
 
     /// <summary>An event from the server: a friend's item to show, or the same item again (restart its countdown).</summary>
+    /// <summary>A typed message from the server on the item connection (UI thread): what the agent used to learn only at
+    /// its next sync.</summary>
+    void OnServerMessage(string type)
+    {
+        switch (type)
+        {
+            case AgentTypes.DropItems:
+                _ = _dropFilter.RefreshAsync("the server's counted drops changed", fetchItems: true);
+                break;
+            case AgentTypes.SendLogs:
+                _ = LogUpload.SendAsync(_settings, "requested by the admin");
+                break;
+            default:
+                Log.Info($"Item feed: a message this version doesn't know ({type}).");
+                break;
+        }
+    }
+
+    /// <summary>The item connection opened (again): the counted drops may have changed while it was down.</summary>
+    void OnFeedConnected() => _ = _dropFilter.RefreshAsync("connected to the server", fetchItems: true);
+
     void OnSharedEvent(JsonObject e)
     {
         var itemId = e["itemId"]?.GetValue<long>() ?? 0;

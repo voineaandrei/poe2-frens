@@ -8,10 +8,14 @@ namespace Poe2Frens.Agent;
 /// Listens for the items friends share: keeps one live connection open to the server (SignalR, <c>/hubs/items</c>);
 /// the server pushes each item through it as soon as it's shared. Tailscale lets the agent reach the server, not the
 /// other way round, so the agent opens the connection and keeps it open (reconnecting by itself when it drops).
-/// While item overlays are off there's no connection, so the server doesn't count us as online and senders know we
-/// won't see their items. <c>onEvent</c> runs on the UI thread, so it can touch the windows directly.
+/// The connection stays open while the agent runs, with item overlays on or off: the agent tells the server
+/// (<c>ShowItems</c>) whether it shows friends' items, so with them off the server neither sends them nor counts us
+/// as online, and senders know we won't see their items. <c>onEvent</c> runs on the UI thread, so it can touch the
+/// windows directly.
+/// The same connection brings typed messages (<c>live</c>, <see cref="AgentTypes"/>) to <c>onLive</c>, and
+/// <c>onConnected</c> runs after each (re)connection, when the agent reads again what it may have missed.
 /// </summary>
-sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
+sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent, Action<string> onLive, Action onConnected)
 {
     static readonly TimeSpan CheckSettingsEvery = TimeSpan.FromSeconds(3);
     // Connecting again after a failure: 5 s, 10 s, 20 s, then every 30 s (ServerApi.Backoff, like every other request).
@@ -34,13 +38,13 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
         _stop = null;
     }
 
-    /// <summary>Keeps the connection matching the settings: opens it, closes it, or opens a new one when the server or
-    /// the token change; tells the server when "Show my own shares" changes.</summary>
+    /// <summary>Keeps the connection matching the settings: opens it, or opens a new one when the server or the token
+    /// change; tells the server when "Show friends' items" or "Show my own shares" changes.</summary>
     async Task RunAsync(CancellationToken stop)
     {
         HubConnection? connection = null;
         (string Url, string Token) target = ("", "");
-        bool? ownSent = null;
+        bool? ownSent = null, itemsSent = null;
         var failures = 0;
         var retryAt = DateTime.MinValue;
         string? problem = null;   // logged once, until the connection works again
@@ -50,7 +54,7 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
             while (!stop.IsCancellationRequested)
             {
                 var config = settings();
-                var wanted = config.AllowItemOverlays && !string.IsNullOrWhiteSpace(config.ServerUrl)
+                var wanted = !string.IsNullOrWhiteSpace(config.ServerUrl)
                     ? (config.ServerUrl.TrimEnd('/'), config.ApiToken ?? "")
                     : ("", "");
 
@@ -68,7 +72,7 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
                 {
                     await connection.DisposeAsync();
                     connection = null;
-                    Log.Info(wanted.Item1.Length == 0 ? "Item feed: stopped (item overlays are off)." : "Item feed: the server changed; connecting again.");
+                    Log.Info(wanted.Item1.Length == 0 ? "Item feed: stopped (no server address)." : "Item feed: the server changed; connecting again.");
                 }
 
                 if (connection is null && wanted.Item1.Length > 0 && DateTime.UtcNow >= retryAt)
@@ -79,10 +83,11 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
                         await next.StartAsync(stop);
                         connection = next;
                         target = wanted;
-                        ownSent = null;
-                        Log.Info(problem is null ? "Item feed: listening for shared items." : "Item feed: connected again.");
+                        ownSent = itemsSent = null;
+                        Log.Info(problem is null ? "Item feed: connected to the server." : "Item feed: connected again.");
                         problem = null;
                         failures = 0;
+                        onConnected();
                     }
                     catch (Exception ex) when (!stop.IsCancellationRequested)
                     {
@@ -91,6 +96,15 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
                         problem = ex.Message;
                         retryAt = DateTime.UtcNow + ServerApi.Backoff(++failures, FirstRetry, MaxRetry);
                     }
+                }
+
+                // "Show friends' items": off, the server sends no items and doesn't count us as online. A server older
+                // than this has no ShowItems: it counts it as on, and onEvent's check below drops the items.
+                if (connection is { State: HubConnectionState.Connected } && itemsSent != config.AllowItemOverlays)
+                {
+                    try { await connection.InvokeAsync("ShowItems", config.AllowItemOverlays, stop); }
+                    catch (Exception ex) when (!stop.IsCancellationRequested) { Log.Warn($"Item feed: couldn't say whether we show items ({ex.Message})."); }
+                    itemsSent = config.AllowItemOverlays;   // also after a failure: an older server would refuse it every time
                 }
 
                 // "Show my own shares": the server sends us our own items too (to try the overlay alone).
@@ -121,17 +135,27 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
                 .Build();
             built.On<JsonElement>("item", e => _ui.Post(_ =>
             {
+                if (!settings().AllowItemOverlays) return;   // "Show friends' items" off (an older server still sends them)
                 try { if (JsonNode.Parse(e.GetRawText()) is JsonObject ev) onEvent(ev); }
                 catch (Exception ex) { Log.Error("Couldn't show a shared item", ex); }
             }, null));
             built.Reconnecting += ex => { Log.Warn($"Item feed: connection lost ({ex?.Message ?? "closed"}); reconnecting."); return Task.CompletedTask; };
             // A new connection on the server: say again whether we want our own items.
             // (Both run on the UI thread, like the loop above, which reads the same variables.)
-            built.Reconnected += _ => { _ui.Post(_ => { Log.Info("Item feed: connected again."); ownSent = null; }, null); return Task.CompletedTask; };
+            built.Reconnected += _ => { _ui.Post(_ => { Log.Info("Item feed: connected again."); ownSent = itemsSent = null; onConnected(); }, null); return Task.CompletedTask; };
+            built.On<JsonElement>("live", e => _ui.Post(_ =>
+            {
+                try { if (LiveType(e.GetRawText()) is { } type) onLive(type); }
+                catch (Exception ex) { Log.Error("Couldn't handle a message from the server", ex); }
+            }, null));
             // A closed connection is noticed by the loop above (State == Disconnected), with or without an error.
             return built;
         }
     }
+
+    /// <summary>The type of a <c>live</c> message (<c>{ type, data }</c>); null when it has none.</summary>
+    internal static string? LiveType(string json) =>
+        JsonNode.Parse(json) is JsonObject o && o["type"] is JsonValue v && v.TryGetValue<string>(out var type) && type.Length > 0 ? type : null;
 
     /// <summary>Reconnects at once, then after 2, 4, 8, 16 s, then every 30 s, for as long as it takes (the server
     /// restarting, sleep, Tailscale down).</summary>
@@ -140,4 +164,14 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent)
         public TimeSpan? NextRetryDelay(RetryContext context) =>
             context.PreviousRetryCount == 0 ? TimeSpan.Zero : ServerApi.Backoff((int)context.PreviousRetryCount, TimeSpan.FromSeconds(2), MaxRetry);
     }
+}
+
+/// <summary>The typed messages the server sends on the item connection (<c>live</c>), a closed list: the same as the
+/// server's AgentTypes.</summary>
+static class AgentTypes
+{
+    /// <summary>The counted drops changed: ask for them again and rebuild the filter copy.</summary>
+    public const string DropItems = "drop-items";
+    /// <summary>The admin asked for the logs: send them now.</summary>
+    public const string SendLogs = "send-logs";
 }

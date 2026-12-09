@@ -4,7 +4,8 @@ namespace Poe2Frens.Agent;
 
 /// <summary>
 /// Sends the agent log (last few days, no tokens) to the group server, so the admin can debug.
-/// Started from the tray menu, or when the server asks for it during a sync (the request-logs command).
+/// Started from the tray menu, or when the server asks for it (the request-logs command, a bug report): at once on
+/// the item connection, or during a sync.
 /// Only the text log: never the debug folder, cookies or snapshots.
 /// </summary>
 static class LogUpload
@@ -13,11 +14,19 @@ static class LogUpload
     /// <summary>What we send, in bytes (UTF-8, as it travels): under the server's 2 MB (AgentLogStore.MaxBytes).</summary>
     internal const int MaxBytes = 1_900_000;
 
+    static int _sending;   // 1 while an upload runs: a request from the server and one from a sync don't send twice
+
     /// <summary>Null on success; otherwise, the message for the user.</summary>
     public static async Task<string?> SendAsync(Settings settings, string reason)
     {
         if (string.IsNullOrWhiteSpace(settings.ServerUrl)) return "I don't know where the group server is yet.";
+        if (Interlocked.Exchange(ref _sending, 1) == 1) { Log.Info($"Logs: already being sent ({reason})."); return null; }
+        try { return await UploadAsync(settings, reason); }
+        finally { Volatile.Write(ref _sending, 0); }
+    }
 
+    static async Task<string?> UploadAsync(Settings settings, string reason)
+    {
         Log.Info($"Sending logs to the server ({reason}).");
         var header = $"PoE2 Frens agent v{Application.ProductVersion}, Windows {Environment.OSVersion.Version}, " +
                      $"sent {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} ({reason}){Environment.NewLine}{Environment.NewLine}";

@@ -84,6 +84,44 @@ sealed class CharacterSync(Func<Settings> settings)
     internal static bool IsPoeAccount(string? account) =>
         account is not null && System.Text.RegularExpressions.Regex.IsMatch(account.Trim(), @"^[^#\s/]{2,}#\d{4}$");
 
+    /// <summary>What the server says about a PoE account before the setup window saves it: another friend's name if it is
+    /// theirs, and the characters poe.ninja lists for it ("Witchy (lvl 92, Standard)"; empty: poe.ninja doesn't know it;
+    /// null: no answer, from the server or poe.ninja, or a server without the check).</summary>
+    internal sealed record AccountCheck(string? TakenBy, IReadOnlyList<string>? Characters);
+
+    /// <summary>Asks the server to check a PoE account with poe.ninja (<c>/api/poe-account/check</c>); saves nothing.</summary>
+    internal static async Task<AccountCheck> CheckPoeAccountAsync(Settings config, string account)
+    {
+        var reply = await ServerApi.GetAsync(config, "/api/poe-account/check?account=" + Uri.EscapeDataString(account), ServerApi.Interactive);
+        if (!reply.Ok) Log.Warn($"Couldn't check the PoE account {account}: {reply.Error}");
+        return reply.Ok ? ReadAccountCheck(reply.Body) : new AccountCheck(null, null);
+    }
+
+    /// <summary>The server's check: <c>{ account, takenBy, characters: [{ name, level, league, className }] | null }</c>.</summary>
+    internal static AccountCheck ReadAccountCheck(JsonNode? body)
+    {
+        var takenBy = body?["takenBy"] is JsonValue t && t.TryGetValue<string>(out var owner) && owner.Length > 0 ? owner : null;
+        if (body?["characters"] is not JsonArray list) return new AccountCheck(takenBy, null);
+        var characters = new List<string>();
+        foreach (var c in list)
+        {
+            if (c?["name"] is not JsonValue n || !n.TryGetValue<string>(out var name) || name.Length == 0) continue;
+            var level = c["level"] is JsonValue l && l.TryGetValue<int>(out var lvl) && lvl > 0 ? $"lvl {lvl}" : null;
+            var league = c["league"] is JsonValue g && g.TryGetValue<string>(out var lg) && lg.Length > 0 ? lg : null;
+            var details = string.Join(", ", new[] { level, league }.OfType<string>());
+            characters.Add(details.Length > 0 ? $"{name} ({details})" : name);
+        }
+        return new AccountCheck(takenBy, characters);
+    }
+
+    /// <summary>"poe.ninja has 5 characters for Name#1234: A (lvl 92, Standard), B, C and 2 more." for the setup window.</summary>
+    internal static string FoundText(string account, IReadOnlyList<string> characters, int shown = 3)
+    {
+        var list = string.Join(", ", characters.Take(shown));
+        var more = characters.Count > shown ? $" and {characters.Count - shown} more" : "";
+        return $"poe.ninja has {characters.Count} {(characters.Count == 1 ? "character" : "characters")} for {account}: {list}{more}.";
+    }
+
     /// <summary>
     /// The setting and the server's account: an empty setting takes the server's (the admin set it); a different one goes
     /// to the server, which reads the characters from poe.ninja with it from then on.

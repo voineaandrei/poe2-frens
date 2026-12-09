@@ -22,8 +22,8 @@ this one, in `../server`.
   drops upload (30 s after a drop). Don't add a polling loop for these.
 - Client.txt itself is still read every 2 s: the game keeps it open, and Windows doesn't reliably report its appends.
 - `DropFilter` rebuilds the copy of the item filter (`(Frens)_<name>.filter`) when the game's settings or the filter
-  change (`FileWatcher` on the game's Documents folder), after each sync (the counted items come from the server) and
-  when its setting changes. It writes files only when their content changes. A filter is a copy because of its
+  change (`FileWatcher` on the game's Documents folder), when the server says the counted items changed (`drop-items`
+  on the item connection), after each (re)connection and each sync, and when its setting changes. It writes files only when their content changes. A filter is a copy because of its
   `# poe2frens-source:` line, never because of its name, so a copy is never copied again or a player's filter
   overwritten.
 - Drops come only from the drop watcher service (`Poe2Frens.DropWatcher`, ETW, see README "Drops"); no polling of the
@@ -80,6 +80,11 @@ instead of adding a second way, and update this list.
   created only for BeginInvoke.
 - The game's process, folder and window come only from `GameWatcher` (one rule: `IsPoe2`). No new loops
   over processes.
+- What the server tells the agent besides items (the counted drops changed, send the logs) comes as `live` on the
+  item connection, `{ type, data }`, with types from `AgentTypes` (ItemFeed.cs, the same list as the server's). A new
+  one goes in that list, never as an item text prefix. The item connection stays open while the agent runs, item
+  overlays on or off (`ShowItems` tells the server); the sync stays as the fallback (an older server, a dropped
+  connection).
 - Code that can be tested without a window gets a test in Poe2Frens.Agent.Tests (a fake handler for
   ServerApi, see ServerApiTests).
 
@@ -90,7 +95,8 @@ The direction agreed on; don't build a different way meanwhile. Until they land,
 - Live data from the server goes through one SignalR channel, to agents and to the site alike, in one
   envelope `{ type, data }` with types from one closed list. No type guessed from the text (today a meme is
   recognized by its "Meme: " prefix).
-- Admin commands to an agent (memes, log requests) go through the live channel when the agent is online.
+- Admin commands to an agent (memes, log requests) go through the live channel when the agent is online. Log
+  requests already do: `send-logs` on the item connection (Conventions, above).
 - One time format everywhere (UTC "yyyy-MM-ddTHH:mm:ssZ"), through one helper on each side.
 
 ## Style
