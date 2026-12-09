@@ -127,7 +127,12 @@ static class Updater
         var dir = Path.GetDirectoryName(target)!;
         var old = target + ".old";
 
-        if (File.Exists(old)) File.Delete(old);
+        if (File.Exists(old) && !TryDelete(old))
+        {
+            // A previous update's exe that can't be deleted yet (an older agent still closing, an antivirus scan):
+            // Windows lets it be renamed. The next start deletes it under its new name too.
+            File.Move(old, $"{old}-{DateTime.UtcNow:yyyyMMddHHmmss}");
+        }
         File.Move(target, old);
         try
         {
@@ -157,13 +162,31 @@ static class Updater
     {
         try
         {
-            if (Environment.ProcessPath is { } exe && File.Exists(exe + ".old")) File.Delete(exe + ".old");
+            // Poe2Frens.exe.old, and Poe2Frens.exe.old-<time> left by an Install that couldn't delete it.
+            if (Environment.ProcessPath is { } exe)
+                foreach (var old in Directory.GetFiles(Path.GetDirectoryName(exe)!, Path.GetFileName(exe) + ".old*"))
+                    if (!TryDelete(old)) Log.Warn($"Update: {Path.GetFileName(old)} is still in use; the next start tries again.");
             if (Directory.Exists(AppPaths.Update)) Directory.Delete(AppPaths.Update, recursive: true);
         }
         catch (Exception ex)
         {
             // The old process may still be closing; the next start tries again.
             Log.Warn($"Update: cleanup postponed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Deletes a file; false when Windows refuses (in use, read-only).</summary>
+    static bool TryDelete(string file)
+    {
+        try
+        {
+            File.SetAttributes(file, FileAttributes.Normal);   // a read-only copy can't be deleted otherwise
+            File.Delete(file);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
