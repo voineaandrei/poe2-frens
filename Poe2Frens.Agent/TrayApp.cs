@@ -98,7 +98,7 @@ sealed class TrayApp : ApplicationContext
         // The settings (on screen, over the game) hold the rest: what to show, for how long, where and how big.
         _overlay = new ItemOverlay(() => _settings, ChangeSettings, _keys);
         _overlay.LayoutDone += () => ToggleSettings(open: true);   // back to the settings the layout was opened from
-        _feed = new ItemFeed(() => _settings, OnSharedEvent, OnServerMessage, OnFeedConnected);
+        _feed = new ItemFeed(() => _settings, () => _game.Running, OnSharedEvent, OnServerMessage, OnFeedConnected);
         _gameLog = new ClientLog(() => _settings, names => _ui.Post(_ => OnUnknownCharacters(names), null),
             path => _ui.Post(_ => ChangeSettings(s => s.ClientLogPath = path), null));
         _panelItem = new ToolStripMenuItem("Settings...", null, (_, _) => ToggleSettings(open: true));
@@ -155,7 +155,6 @@ sealed class TrayApp : ApplicationContext
         Directory.CreateDirectory(AppPaths.Root);
         _configWatcher = new FileWatcher(AppPaths.Root, [Path.GetFileName(AppPaths.ConfigFile)], OnConfigFileChanged);
         RegisterKeys();
-        _feed.Start();
 
         _game = new GameMonitor(() => _settings.ReadGameLog && _gameLog.Following);
         _game.Changed += OnGameChanged;
@@ -165,6 +164,7 @@ sealed class TrayApp : ApplicationContext
         _gameLog.GameStarted += () => _ui.Post(_ => _game.LogSaysStarted(), null);
         _gameLog.Start();
         _game.Start();
+        _feed.Start();   // after the game monitor: the feed tells the server whether the game runs
         _dropFilter.Start();
         _dropWatch.Start();
 

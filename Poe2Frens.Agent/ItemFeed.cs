@@ -10,12 +10,13 @@ namespace Poe2Frens.Agent;
 /// other way round, so the agent opens the connection and keeps it open (reconnecting by itself when it drops).
 /// The connection stays open while the agent runs, with item overlays on or off: the agent tells the server
 /// (<c>ShowItems</c>) whether it shows friends' items, so with them off the server neither sends them nor counts us
-/// as online, and senders know we won't see their items. <c>onEvent</c> runs on the UI thread, so it can touch the
-/// windows directly.
+/// as online, and senders know we won't see their items. It also tells the server whether PoE2 is running
+/// (<c>InGame</c>, from <see cref="GameMonitor"/>): the bounty board counts the friends in the game, not every open agent.
+/// <c>onEvent</c> runs on the UI thread, so it can touch the windows directly.
 /// The same connection brings typed messages (<c>live</c>, <see cref="AgentTypes"/>) to <c>onLive</c>, and
 /// <c>onConnected</c> runs after each (re)connection, when the agent reads again what it may have missed.
 /// </summary>
-sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent, Action<string> onLive, Action onConnected)
+sealed class ItemFeed(Func<Settings> settings, Func<bool> inGame, Action<JsonObject> onEvent, Action<string> onLive, Action onConnected)
 {
     static readonly TimeSpan CheckSettingsEvery = TimeSpan.FromSeconds(3);
     // Connecting again after a failure: 5 s, 10 s, 20 s, then every 30 s (ServerApi.Backoff, like every other request).
@@ -39,12 +40,12 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent, Actio
     }
 
     /// <summary>Keeps the connection matching the settings: opens it, or opens a new one when the server or the token
-    /// change; tells the server when "Show friends' items" or "Show my own shares" changes.</summary>
+    /// change; tells the server when "Show friends' items" or "Show my own shares" changes, and when the game starts or closes.</summary>
     async Task RunAsync(CancellationToken stop)
     {
         HubConnection? connection = null;
         (string Url, string Token) target = ("", "");
-        bool? ownSent = null, itemsSent = null;
+        bool? ownSent = null, itemsSent = null, gameSent = null;
         var failures = 0;
         var retryAt = DateTime.MinValue;
         string? problem = null;   // logged once, until the connection works again
@@ -83,7 +84,7 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent, Actio
                         await next.StartAsync(stop);
                         connection = next;
                         target = wanted;
-                        ownSent = itemsSent = null;
+                        ownSent = itemsSent = gameSent = null;
                         Log.Info(problem is null ? "Item feed: connected to the server." : "Item feed: connected again.");
                         problem = null;
                         failures = 0;
@@ -114,6 +115,16 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent, Actio
                     catch (Exception ex) when (!stop.IsCancellationRequested) { Log.Warn($"Item feed: couldn't change what we listen to ({ex.Message})."); }
                 }
 
+                // Whether PoE2 is running: the bounty board counts the friends in the game (Ed, 11 Dec). A server older than
+                // this has no InGame: it refuses it once per connection and goes on counting the agent as in the game.
+                var playing = inGame();
+                if (connection is { State: HubConnectionState.Connected } && gameSent != playing)
+                {
+                    try { await connection.InvokeAsync("InGame", playing, stop); }
+                    catch (Exception ex) when (!stop.IsCancellationRequested) { Log.Warn($"Item feed: couldn't say whether the game runs ({ex.Message})."); }
+                    gameSent = playing;   // also after a failure, like ShowItems
+                }
+
                 await Task.Delay(CheckSettingsEvery, stop);
             }
         }
@@ -140,9 +151,9 @@ sealed class ItemFeed(Func<Settings> settings, Action<JsonObject> onEvent, Actio
                 catch (Exception ex) { Log.Error("Couldn't show a shared item", ex); }
             }, null));
             built.Reconnecting += ex => { Log.Warn($"Item feed: connection lost ({ex?.Message ?? "closed"}); reconnecting."); return Task.CompletedTask; };
-            // A new connection on the server: say again whether we want our own items.
+            // A new connection on the server: say again whether we want our own items, and whether the game runs.
             // (Both run on the UI thread, like the loop above, which reads the same variables.)
-            built.Reconnected += _ => { _ui.Post(_ => { Log.Info("Item feed: connected again."); ownSent = itemsSent = null; onConnected(); }, null); return Task.CompletedTask; };
+            built.Reconnected += _ => { _ui.Post(_ => { Log.Info("Item feed: connected again."); ownSent = itemsSent = gameSent = null; onConnected(); }, null); return Task.CompletedTask; };
             built.On<JsonElement>("live", e => _ui.Post(_ =>
             {
                 try { if (LiveType(e.GetRawText()) is { } type) onLive(type); }
