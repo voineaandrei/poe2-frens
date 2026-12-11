@@ -67,6 +67,10 @@ The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (config.json, state.json, l
 - To test without publishing a release, set `POE2FRENS_UPDATE_URL` to a local URL serving a JSON shaped like GitHub's
   "latest release" answer (`tag_name`, `assets[].name`, `.digest`, `.browser_download_url`).
 - A change to the update logic only reaches friends one release later: their running agent uses its own copy.
+  What the new agent does when it starts (`Program.cs`) works at once, so a fix for a stuck handover goes there too.
+- After `Updater.Install` the old agent runs no new code: the exe is single-file and loads its assemblies lazily
+  from its own path, where the new exe is now. It hides the tray icon and calls `Environment.Exit`, no cleanup.
+  The new agent waits 30 s for it, then closes it (same process name, same session) and takes over, without a window.
 
 ## Conventions (one way to do each thing)
 

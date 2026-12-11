@@ -117,9 +117,11 @@ static class Updater
     }
 
     /// <summary>
-    /// Puts the new files in place of the running ones and starts the new exe. The caller must exit right after;
-    /// the new agent waits for it (see Program.cs). Windows lets a running exe be renamed, but not overwritten,
-    /// so the current exe becomes Poe2Frens.exe.old and is deleted by the next start.
+    /// Puts the new files in place of the running ones and starts the new exe. The caller must exit right after,
+    /// without running any code it hasn't run yet: a single-file app loads its assemblies lazily from its own path,
+    /// where the new exe is now (TrayApp uses Environment.Exit). The new agent waits for it and, if it is stuck,
+    /// closes it (see Program.cs). Windows lets a running exe be renamed, but not overwritten, so the current exe
+    /// becomes Poe2Frens.exe.old and is deleted by the next start.
     /// </summary>
     public static void Install(string folder)
     {

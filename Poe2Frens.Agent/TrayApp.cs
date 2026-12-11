@@ -320,7 +320,12 @@ sealed class TrayApp : ApplicationContext
             window?.Busy($"Installing {release.Tag}; the agent restarts in a moment.");
             window?.Refresh();
             Updater.Install(folder);
-            ExitThread();
+            // Out at once, without the usual cleanup: the exe on disk is the new one now, and a single-file app loads
+            // its assemblies lazily from its own path, so any code not loaded yet (WebView2 in the overlay's
+            // Dispose, say) would fail and keep this agent running. Windows closes the handles, the drops are already
+            // in drops.json, and the new agent waits for this one (see Program.cs).
+            _tray.Visible = false;
+            Environment.Exit(0);
         }
         catch (Exception ex)
         {
