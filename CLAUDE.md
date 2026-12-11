@@ -86,8 +86,9 @@ instead of adding a second way, and update this list.
 - What the server tells the agent besides items (the counted drops changed, send the logs) comes as `live` on the
   item connection, `{ type, data }`, with types from `AgentTypes` (ItemFeed.cs, the same list as the server's). A new
   one goes in that list, never as an item text prefix. The item connection stays open while the agent runs, item
-  overlays on or off (`ShowItems` tells the server); the sync stays as the fallback (an older server, a dropped
-  connection).
+  overlays on or off (`ShowItems` tells the server), and `InGame` tells the server when PoE2 starts or closes
+  (`GameMonitor.Running`; the bounty board counts friends in the game); the sync stays as the fallback (an older
+  server, a dropped connection).
 - Code that can be tested without a window gets a test in Poe2Frens.Agent.Tests (a fake handler for
   ServerApi, see ServerApiTests).
 
