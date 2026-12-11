@@ -66,6 +66,11 @@ The group counts some drops (now Divine Orb and Orb of Alchemy; the server's adm
 
 A drop counts whether it falls from a monster or you drop it from your inventory: both play the sound.
 
+Sometimes the game opens every sound file of the copy at once when it loads the filter, as if every counted item
+dropped. The agent checks before each upload: opens closer than 0.1 s that cover all the copy's items but one (with at
+least 6 items in the copy) are a filter load, so they're removed from the queue and logged, never sent. Drops younger
+than 2 s wait for the next upload, a second later, so a load never gets split in two. Nothing else is delayed.
+
 ## Logs
 
 The log is in `%LOCALAPPDATA%\Poe2Frens\logs`, one file per day, kept for 14 days. Tokens never appear in it.

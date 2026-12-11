@@ -34,6 +34,9 @@ this one, in `../server`.
 - Each drop goes into drops.json at once (`DropQueue`, with a GUID of its own) and waits there until the server
   answers it has it; only the ids in the answer leave the file. Sent twice, a drop is stored once (the server keeps
   ids). Character and zone come from the game log (`ClientLog.Place`).
+- Before each upload, `FilterLoad.Sort` removes filter loads (opens within 0.1 s covering all the copy's items but one,
+  at least 6 items; `PendingDrop.Opened` keeps the exact time) and keeps drops younger than 2 s for the next round.
+  No extra wait: the upload already runs 3 s after a drop. Groups of 4+ kinds that aren't a load are logged once.
 
 ## How we read the data
 

@@ -18,6 +18,7 @@ sealed class TrayApp : ApplicationContext
     readonly DropWatch _dropWatch = new();
     readonly DropQueue _dropQueue = new();   // drops.json: the drops the server doesn't have yet
     int _dropsSeen;   // since the agent started
+    readonly HashSet<string> _loggedGroups = [];   // big groups of drops already logged (by their first drop's id)
     int _dropUploadFailures;
     bool _sendingDrops;
     readonly ToolStripMenuItem _autostartItem;
@@ -451,16 +452,30 @@ sealed class TrayApp : ApplicationContext
         UpdateWatchMenu();
     }
 
-    /// <summary>Sends the drops that wait in drops.json. No answer or 5xx: again later, waiting longer each time;
-    /// 4xx: again in 10 minutes (the server refuses them as they are; they stay in the file).</summary>
+    /// <summary>Sends the drops that wait in drops.json. First the game loading the filter copy leaves the file unsent
+    /// (<see cref="FilterLoad"/>), and drops too young to tell wait for the next round. No answer or 5xx: again later,
+    /// waiting longer each time; 4xx: again in 10 minutes (the server refuses them as they are; they stay in the file).</summary>
     async Task SendDropsAsync()
     {
         if (_sendingDrops) return;
         _sendingDrops = true;
         try
         {
+            var items = _dropFilter.ItemsWithSound;
+            var sorting = FilterLoad.Sort(_dropQueue.Waiting, items, DateTime.UtcNow);
+            foreach (var load in sorting.Loads)
+            {
+                _dropQueue.Remove(load);
+                _dropsSeen = Math.Max(0, _dropsSeen - load.Count);
+                Log.Info($"Drops: the game opened the sounds of {FilterLoad.Kinds(load)} of the copy's {items} items at once " +
+                    $"({load.Count} files from {load[0].Opened:HH:mm:ss.fff} UTC): it loaded the filter. Those {load.Count} aren't drops; removed.");
+            }
+            foreach (var group in sorting.BigGroups.Where(g => _loggedGroups.Add(g[0].Id)))
+                Log.Info($"Drops: {FilterLoad.Kinds(group)} different items at once (of {items}): {string.Join(", ", group.Select(d => d.Item))}.");
+            if (sorting.Young.Count > 0) Arm(_dropsUpload, TimeSpan.FromSeconds(1));   // decided at the next round
+
             var before = _dropQueue.Count;
-            if (await _dropQueue.SendAsync(_settings) is not { } reply) return;
+            if (await _dropQueue.SendAsync(_settings, sorting.Young) is not { } reply) return;
             if (reply.Ok)
             {
                 _dropUploadFailures = 0;

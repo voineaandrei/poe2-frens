@@ -4,8 +4,10 @@ using System.Text.Json.Nodes;
 namespace Poe2Frens.Agent;
 
 /// <summary>A drop the server doesn't have yet. <see cref="Id"/> is the agent's own (a GUID): sent twice, it's
-/// stored once. <see cref="At"/> is UTC, "yyyy-MM-ddTHH:mm:ssZ". Character and zone come from the game log.</summary>
-sealed record PendingDrop(string Id, string Item, string At, string? Character, string? Area, string? AreaName);
+/// stored once. <see cref="At"/> is UTC, "yyyy-MM-ddTHH:mm:ssZ". Character and zone come from the game log.
+/// <see cref="Opened"/> is the watcher's own time of the open, to the microsecond (UTC), for <see cref="FilterLoad"/>;
+/// null in drops kept by an older agent. The server ignores it.</summary>
+sealed record PendingDrop(string Id, string Item, string At, string? Character, string? Area, string? AreaName, DateTime? Opened = null);
 
 /// <summary>
 /// The drops the server doesn't have yet, kept in drops.json so none is lost when the server is down, the PC goes off
@@ -39,16 +41,25 @@ sealed class DropQueue
     /// <summary>A new drop of <paramref name="item"/>, now (or at <paramref name="atUtc"/>), where the game log says.</summary>
     public static PendingDrop New(string item, DateTime atUtc, GamePlace? place) =>
         new(Guid.NewGuid().ToString("D"), item, atUtc.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"),
-            place?.Character, place?.Area, place?.AreaName);
+            place?.Character, place?.Area, place?.AreaName, atUtc.ToUniversalTime());
+
+    /// <summary>Takes these drops out of drops.json without sending them (the game loading the filter, not drops).</summary>
+    public void Remove(IEnumerable<PendingDrop> drops)
+    {
+        var ids = drops.Select(d => d.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (_drops.RemoveAll(d => ids.Contains(d.Id)) > 0) Save();
+    }
 
     /// <summary>
-    /// Sends what waits (at most 500) and removes what the server took. The reply says how it went: no answer or 5xx,
-    /// try again later; 4xx, the server won't take this as it is. Returns null when there was nothing to send.
+    /// Sends what waits (at most 500), except the ids in <paramref name="notYet"/>, and removes what the server took.
+    /// The reply says how it went: no answer or 5xx, try again later; 4xx, the server won't take this as it is. Returns
+    /// null when there was nothing to send.
     /// </summary>
-    public async Task<ServerReply?> SendAsync(Settings settings)
+    public async Task<ServerReply?> SendAsync(Settings settings, IReadOnlySet<string>? notYet = null)
     {
-        if (_drops.Count == 0 || settings.ServerUrl.Length == 0) return null;
-        var batch = _drops.Take(MaxPerRequest).ToList();
+        if (settings.ServerUrl.Length == 0) return null;
+        var batch = _drops.Where(d => notYet?.Contains(d.Id) != true).Take(MaxPerRequest).ToList();
+        if (batch.Count == 0) return null;
         // sentAt: this PC's clock now. The server moves the drops' times by its own clock's difference, so a PC clock that is
         // off doesn't move a drop before or after a bounty (the server README, POST /api/drops).
         var sentAt = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);

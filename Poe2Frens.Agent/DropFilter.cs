@@ -48,6 +48,9 @@ sealed class DropFilter : IDisposable
     /// <summary>The sound files the copy plays, by full path, and the item each one stands for (for the drop detector).</summary>
     public IReadOnlyDictionary<string, string> SoundFiles { get; private set; } = new Dictionary<string, string>();
 
+    /// <summary>How many different items the copy has a sound file for (an item may have several files).</summary>
+    public int ItemsWithSound => SoundFiles.Values.Distinct(StringComparer.OrdinalIgnoreCase).Count();
+
     public DropFilter(Func<Settings> settings) => _settings = settings;
 
     /// <summary>The item a sound file (its name, no folder) stands for, or null if it isn't one of the copy's.</summary>

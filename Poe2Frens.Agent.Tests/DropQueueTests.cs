@@ -98,6 +98,47 @@ public sealed class DropQueueTests : IDisposable
     }
 
     [Fact]
+    public void The_exact_open_time_is_kept_across_a_restart()
+    {
+        var at = new DateTime(2026, 12, 10, 17, 18, 54, 538, DateTimeKind.Utc).AddTicks(5093);
+        new DropQueue(File).Add(DropQueue.New("Divine Orb", at, Map));
+
+        Assert.Equal(at, new DropQueue(File).Waiting[0].Opened);
+    }
+
+    [Fact]
+    public async Task Drops_not_yet_decided_wait_and_a_filter_load_leaves_unsent()
+    {
+        var queue = new DropQueue(File);
+        var load = DropQueue.New("Vaal Orb", DateTime.UtcNow, Map);
+        var young = DropQueue.New("Divine Orb", DateTime.UtcNow, Map);
+        var ready = DropQueue.New("Orb of Alchemy", DateTime.UtcNow, Map);
+        queue.Add(load);
+        queue.Add(young);
+        queue.Add(ready);
+        var fake = Serve(_ => (HttpStatusCode.OK, $$"""{"ok":true,"stored":1,"received":["{{ready.Id}}"]}"""));
+
+        queue.Remove([load]);
+        await queue.SendAsync(Config, notYet: new HashSet<string> { young.Id });
+
+        var sent = Assert.Single(fake.Bodies)["drops"]!.AsArray();
+        Assert.Equal(ready.Id, Assert.Single(sent)!["id"]!.GetValue<string>());
+        Assert.Equal([young], new DropQueue(File).Waiting);
+    }
+
+    [Fact]
+    public async Task Only_drops_not_yet_decided_means_no_request()
+    {
+        var queue = new DropQueue(File);
+        var young = DropQueue.New("Divine Orb", DateTime.UtcNow, Map);
+        queue.Add(young);
+        var fake = Serve(_ => (HttpStatusCode.OK, "{}"));
+
+        Assert.Null(await queue.SendAsync(Config, notYet: new HashSet<string> { young.Id }));
+        Assert.Empty(fake.Bodies);
+    }
+
+    [Fact]
     public void A_broken_file_is_kept_aside_not_lost()
     {
         System.IO.File.WriteAllText(File, "[ not json");
