@@ -25,7 +25,7 @@ sealed class SettingsForm : Form
     // The key being chosen right here (no second window: it could end up under this always-on-top one).
     (string Which, Label Key, Button Change)? _choosing;
     readonly IntPtr _previousForeground = GetForegroundWindow();
-    readonly Label _shareKey = KeyLabel(), _settingsKey = KeyLabel(), _duration = new() { AutoSize = true, Anchor = AnchorStyles.Left };
+    readonly Label _shareKey = KeyLabel(), _settingsKey = KeyLabel(), _recentKey = KeyLabel(), _duration = new() { AutoSize = true, Anchor = AnchorStyles.Left };
     readonly CheckBox _allow = Check("Show friends' items"), _pinned = Check("Keep items until closed"), _own = Check("Show my own shares"),
         _firsts = Check("Show when a friend gets somewhere first"), _gameLog = Check("Send my levels, zones and passives (game log)");
     readonly Label _logPath = new() { AutoSize = false, Width = 300, Height = 34, Anchor = AnchorStyles.Left, AutoEllipsis = true };
@@ -56,6 +56,7 @@ sealed class SettingsForm : Form
 
         AddKeyRow(grid, "Share item", _shareKey, "share");
         AddKeyRow(grid, "Open settings", _settingsKey, "settings");
+        AddKeyRow(grid, "Recent shares", _recentKey, "recent");
         AddFullRow(grid, Separator());
         AddFullRow(grid, _allow);
         AddFullRow(grid, _pinned);
@@ -115,13 +116,27 @@ sealed class SettingsForm : Form
         if (keyData == Keys.Escape) { StopChoosing(); return true; }
 
         var picked = KeyHook.Format(keyData);
-        var other = choosing.Which == "share" ? _do.Current().SettingsHotkey : _do.Current().ShareHotkey;
-        if (KeyHook.Parse(other) is { } otherKeys && KeyHook.Format(otherKeys) == picked)
+        var s = _do.Current();
+        string[] others = choosing.Which switch
+        {
+            "share" => [s.SettingsHotkey, s.RecentHotkey],
+            "settings" => [s.ShareHotkey, s.RecentHotkey],
+            _ => [s.ShareHotkey, s.SettingsHotkey],
+        };
+        if (others.Any(other => KeyHook.Parse(other) is { } otherKeys && KeyHook.Format(otherKeys) == picked))
         {
             choosing.Key.Text = $"{picked} is taken, press another";
             return true;
         }
-        _do.Change(s => { if (choosing.Which == "share") s.ShareHotkey = picked; else s.SettingsHotkey = picked; });
+        _do.Change(c =>
+        {
+            switch (choosing.Which)
+            {
+                case "share": c.ShareHotkey = picked; break;
+                case "settings": c.SettingsHotkey = picked; break;
+                default: c.RecentHotkey = picked; break;
+            }
+        });
         StopChoosing();
         return true;
     }
@@ -170,6 +185,7 @@ sealed class SettingsForm : Form
         var s = _do.Current();
         _shareKey.Text = s.ShareHotkey.Length > 0 ? s.ShareHotkey : "not set";
         _settingsKey.Text = s.SettingsHotkey.Length > 0 ? s.SettingsHotkey : "not set";
+        _recentKey.Text = s.RecentHotkey.Length > 0 ? s.RecentHotkey : "not set";
         _allow.Checked = s.AllowItemOverlays;
         _pinned.Checked = s.PinItemsByDefault;
         _own.Checked = s.ShowMyOwnItems;

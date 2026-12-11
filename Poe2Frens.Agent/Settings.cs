@@ -20,6 +20,7 @@ sealed class Settings
     public bool PinItemsByDefault { get; set; } = false;
     public bool ShowMyOwnItems { get; set; } = false;
     public string SettingsHotkey { get; set; } = "F9";
+    public string RecentHotkey { get; set; } = "F10";
     public double OverlayOpacity { get; set; } = 0.9;
     public OverlayLayout Layout { get; set; } = new();
     public bool ReadGameLog { get; set; } = true;
@@ -81,6 +82,10 @@ sealed class Settings
         (nameof(SettingsHotkey), [
             "The key that opens the item share settings on screen, over the game (the game still gets the key).",
         ], s => s.SettingsHotkey),
+        (nameof(RecentHotkey), [
+            "The key that shows the last items your friends shared, over the game, to see one again after it went",
+            "(the game still gets the key). Press it again to close them.",
+        ], s => s.RecentHotkey),
         (nameof(OverlayOpacity), [
             "How opaque shared items and messages are, from 0.3 to 1. Easier from the settings (\"Change layout\").",
         ], s => s.OverlayOpacity),
