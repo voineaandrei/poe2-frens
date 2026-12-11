@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Poe2Frens.Agent;
 
 /// <summary>
-/// The agent's keys: the share key and the settings key (F9). It only listens (a low-level keyboard
+/// The agent's keys: the share key, the settings key (F9) and the recent shares key (F10). It only listens (a low-level keyboard
 /// hook) and normally lets the key through, so a letter like J still types in chat and still does what the game binds to
 /// it. Each key works only when its condition holds (usually: the game is the window in front). One press = one action
 /// (GGG's rules for third-party tools): the share key presses the game's copy keys once (<see cref="ItemCopy"/>), reads

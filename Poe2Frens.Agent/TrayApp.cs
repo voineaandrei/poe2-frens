@@ -633,10 +633,12 @@ sealed class TrayApp : ApplicationContext
         {
             _keys.Unbind("share");
             _keys.Unbind("settings");
+            _keys.Unbind("recent");
             return;
         }
         Bind("share", _settings.ShareHotkey, GameWatcher.IsGameInFront, () => Run(ShareItemAsync));
         Bind("settings", _settings.SettingsHotkey, () => GameWatcher.IsGameInFront() || _settingsForm is not null, () => ToggleSettings());
+        Bind("recent", _settings.RecentHotkey, GameWatcher.IsGameInFront, () => Run(_overlay.ToggleRecentAsync));
         _panelItem.Text = $"Settings ({_keys.Current("settings") ?? "no key"}, share: {_keys.Current("share") ?? "not set"})...";
     }
 

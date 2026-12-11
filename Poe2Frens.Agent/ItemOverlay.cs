@@ -81,6 +81,9 @@ sealed class ItemOverlay : Form
 
     public Task ToastAsync(string text, bool warn) => SendAsync(new { type = "toast", text, warn });
 
+    /// <summary>The "Recent shares" key: the page opens the last shared items, or closes them if they're open.</summary>
+    public Task ToggleRecentAsync() => SendAsync(new { type = "recent" });
+
     /// <summary>"Change layout": the page shows sample items, and the player drags and resizes the zones.</summary>
     public Task StartLayoutAsync()
     {
