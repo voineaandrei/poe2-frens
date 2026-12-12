@@ -36,13 +36,16 @@ sealed class DropFilter : IDisposable
     readonly List<FileWatcher> _watchers = [];
     IReadOnlyList<FilterItem>? _items;
     bool _busy, _again, _againFetch;
-    readonly HashSet<string> _announced = [];   // copies we already told the user to select, this run
+    readonly CopyReminder _reminder = new();    // what to tell the player after a rebuild
     readonly HashSet<int> _soundsFetched = [];  // built-in sounds already asked from the server, this run
 
     /// <summary>One line for the tray menu.</summary>
     public string Status { get; private set; } = "Drop filter: starting...";
     /// <summary>The copy was written and the game doesn't use it yet: the tray says so once.</summary>
     public event Action<string>? CopyNotSelected;
+    /// <summary>The player picked another filter in the game, and it isn't a copy: a reminder to pick the copy (its
+    /// name, no extension). Each change of filter reminds once.</summary>
+    public event Action<string>? PickCopyReminder;
     public event Action? StatusChanged;
 
     /// <summary>The sound files the copy plays, by full path, and the item each one stands for (for the drop detector).</summary>
@@ -151,7 +154,17 @@ sealed class DropFilter : IDisposable
             : $"Drop filter: select \"{Path.GetFileNameWithoutExtension(copyFile)}\" in the game";
         if (problems.Count > 0) text += $" ({problems.Count} problem{(problems.Count == 1 ? "" : "s")}, see the log)";
         SetStatus(text);
-        if (!inUse && _announced.Add(copyFile)) CopyNotSelected?.Invoke(Path.GetFileNameWithoutExtension(copyFile));
+        var copyName = Path.GetFileNameWithoutExtension(copyFile);
+        switch (_reminder.After(selected, copyFile, inUse))
+        {
+            case CopyReminder.Say.Remind:
+                Log.Info($"Drop filter: the game now uses \"{selected}\", not a copy; reminding to pick \"{copyName}\".");
+                PickCopyReminder?.Invoke(copyName);
+                break;
+            case CopyReminder.Say.Announce:
+                CopyNotSelected?.Invoke(copyName);
+                break;
+        }
     }
 
     void SetStatus(string text)
@@ -366,5 +379,32 @@ sealed class DropFilter : IDisposable
     {
         foreach (var watcher in _watchers) watcher.Dispose();
         _watchers.Clear();
+    }
+}
+
+/// <summary>
+/// What to tell the player after each rebuild of the copy, from the filter the game uses. A change of filter to one
+/// that isn't the copy gets a short reminder (over the game, where it was just changed). The longer tray message
+/// (<see cref="DropFilter.CopyNotSelected"/>) is for a copy the player wasn't told about yet without a change: the first
+/// rebuild of a run. Never both for one copy. A rebuild for any other reason (a sync, the item list, another of the
+/// game's settings) leaves the filter as it was, so it says nothing.
+/// </summary>
+sealed class CopyReminder
+{
+    public enum Say { Nothing, Remind, Announce }
+
+    string? _lastSelected;   // the filter the game used at the last rebuild; null before the first
+    readonly HashSet<string> _announced = new(StringComparer.OrdinalIgnoreCase);   // copies already told about, this run
+
+    /// <param name="selected">The filter the game uses now (a file name, an online filter's id, or "").</param>
+    /// <param name="copyFile">The copy made from it.</param>
+    /// <param name="inUse">The game uses the copy.</param>
+    public Say After(string selected, string copyFile, bool inUse)
+    {
+        var changed = _lastSelected is not null && !string.Equals(_lastSelected, selected, StringComparison.OrdinalIgnoreCase);
+        _lastSelected = selected;
+        if (inUse) return Say.Nothing;
+        var told = !_announced.Add(copyFile);
+        return changed ? Say.Remind : told ? Say.Nothing : Say.Announce;
     }
 }

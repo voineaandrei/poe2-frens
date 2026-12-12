@@ -151,6 +151,9 @@ sealed class TrayApp : ApplicationContext
             $"Made the item filter \"{name}\": it looks and sounds like yours, and lets the group count drops. Select it once in the game's options (Game, Item Filter)."
             + (DropWatch.Installed ? "" : " Then install the drop watcher (menu, Drops)."),
             ToolTipIcon.Info);
+        // Over the game, where the filter was just changed (a tray balloon without a server).
+        _dropFilter.PickCopyReminder += name =>
+            _ = NotifyAsync($"Don't forget to pick the filter with (Frens): \"{name}\" (Options, Game, Item Filter).", warn: true);
 
         Directory.CreateDirectory(AppPaths.Root);
         _configWatcher = new FileWatcher(AppPaths.Root, [Path.GetFileName(AppPaths.ConfigFile)], OnConfigFileChanged);

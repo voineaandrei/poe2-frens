@@ -25,7 +25,9 @@ this one, in `../server`.
   change (`FileWatcher` on the game's Documents folder), when the server says the counted items changed (`drop-items`
   on the item connection), after each (re)connection and each sync, and when its setting changes. It writes files only when their content changes. A filter is a copy because of its
   `# poe2frens-source:` line, never because of its name, so a copy is never copied again or a player's filter
-  overwritten.
+  overwritten. The filter in use comes from `poe2_production_Config.ini`, which the game rewrites within seconds of a
+  change in its options (Client.txt doesn't say which filter is picked). When it changes to a filter that isn't the
+  copy, `CopyReminder` has the overlay remind the player to pick the (Frens) one, once per change.
 - Drops come only from the drop watcher service (`Poe2Frens.DropWatcher`, ETW, see README "Drops"); no polling of the
   sound files. `DropWatch` reads its pipe and reconnects with `ServerApi.Backoff`; the service only talks (one JSON
   line per message, `WatcherProtocol.cs`, compiled into both). It never updates itself: the user approves each
