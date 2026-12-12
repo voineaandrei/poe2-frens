@@ -19,8 +19,9 @@ namespace Poe2Frens.Agent;
 /// </summary>
 sealed class ItemOverlay : Form
 {
+    const string BountiesMessage = "{\"type\":\"bounties\"}";
     const int WsExTopmost = 0x8, WsExToolWindow = 0x80, WsExNoActivate = 0x08000000;
-    static readonly TimeSpan ReleaseAfter = TimeSpan.FromMinutes(2);
+    static readonly TimeSpan ReleaseAfter = TimeSpan.FromMinutes(2), BountiesRetry = TimeSpan.FromMinutes(1);
 
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -30,6 +31,7 @@ sealed class ItemOverlay : Form
     readonly KeyHook _keys;
     readonly List<string> _pending = [];
     readonly System.Windows.Forms.Timer _releaseTimer = new() { Interval = (int)ReleaseAfter.TotalMilliseconds };
+    readonly System.Windows.Forms.Timer _bountiesRetry = new() { Interval = (int)BountiesRetry.TotalMilliseconds };
     CoreWebView2Environment? _environment;
     CoreWebView2Controller? _controller;
     string? _pageServer;
@@ -40,6 +42,7 @@ sealed class ItemOverlay : Form
     IntPtr _previousForeground;
     bool _layoutMode;                 // the zones are being moved: the overlay keeps the clicks and the focus
     bool _typing;                     // the page's stake field is in use: the overlay keeps the keyboard
+    bool _bounties;                   // the open bounties may show now (the game is in front)
 
     /// <summary>The page couldn't be loaded (the server is down or unreachable): a message for the player.</summary>
     public event Action<string>? PageFailed;
@@ -61,6 +64,7 @@ sealed class ItemOverlay : Form
         Opacity = Math.Clamp(settings().OverlayOpacity, 0.3, 1);
         // While nothing is shown, the browser processes are closed to save memory.
         _releaseTimer.Tick += (_, _) => { _releaseTimer.Stop(); if (!Visible) Release(); };
+        _bountiesRetry.Tick += (_, _) => { _bountiesRetry.Stop(); if (_bounties && !Visible) WakeForBounties(); };
         _ = Handle;
     }
 
@@ -86,6 +90,28 @@ sealed class ItemOverlay : Form
 
     /// <summary>The "Recent shares" key: the page opens the last shared items, or closes them if they're open.</summary>
     public Task ToggleRecentAsync() => SendAsync(new { type = "recent" });
+
+    /// <summary>The bounty volume changed in the settings window: the page plays a bounty sound once, to hear it.</summary>
+    public Task TestBountySoundAsync() => SendAsync(new { type = "bountySound" });
+
+    /// <summary>
+    /// The game came to the front (or left it): the open bounties show (or go). Unlike the items they stay, so the page
+    /// stays open as long as they may show. Without the server the page is tried again every minute, with no message.
+    /// </summary>
+    public void SetBounties(bool show)
+    {
+        if (_bounties == show) return;
+        _bounties = show;
+        _bountiesRetry.Stop();
+        if (show) WakeForBounties();
+        else PushSettings();   // the page answers "empty" when nothing else is on screen
+    }
+
+    async void WakeForBounties()
+    {
+        try { await SendAsync(new { type = "bounties" }); }   // the settings go with it, and say that they may show
+        catch (Exception ex) { Log.Error("Item overlay: the open bounties can't show", ex); }
+    }
 
     /// <summary>"Change layout": the page shows sample items, and the player drags and resizes the zones.</summary>
     public Task StartLayoutAsync()
@@ -155,6 +181,8 @@ sealed class ItemOverlay : Form
         own = config.ShowMyOwnItems,
         opacity = Math.Clamp(config.OverlayOpacity, 0.3, 1),
         layout = config.Layout,
+        bountyVolume = Math.Clamp(config.BountyVolume, 0, 100),
+        bounties = _bounties,
         shareKey = _keys.Current("share") ?? config.ShareHotkey,
         settingsKey = _keys.Current("settings") ?? config.SettingsHotkey,
     });
@@ -173,7 +201,9 @@ sealed class ItemOverlay : Form
     {
         try
         {
-            _environment ??= await CoreWebView2Environment.CreateAsync(null, Path.Combine(AppPaths.Root, "WebView2-overlay"));
+            _environment ??= await CoreWebView2Environment.CreateAsync(null, Path.Combine(AppPaths.Root, "WebView2-overlay"),
+                // Without it the browser keeps the page silent until the player clicks on it: no bounty sounds.
+                new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required"));
             var controller = await _environment.CreateCoreWebView2ControllerAsync(Handle);
             if (number != _pageNumber) { controller.Close(); return; }   // released in the meantime
             SetUpPage(controller, server);
@@ -211,8 +241,11 @@ sealed class ItemOverlay : Form
             // "open" with nothing on screen and keep swallowing the game's Esc. The next message tries the page again.
             BeginInvoke(() =>
             {
+                var quiet = _pending.Count > 0 && _pending.All(m => m == BountiesMessage);   // the player asked for nothing
                 HideNow();
                 _pending.Clear();
+                if (_bounties) _bountiesRetry.Start();
+                if (quiet) return;
                 PageFailed?.Invoke(e.HttpStatusCode > 0
                     ? $"The overlay page didn't load from the group server (HTTP {e.HttpStatusCode})."
                     : "The group server isn't answering, so the overlay and its settings (F9) can't open.");
@@ -353,6 +386,7 @@ sealed class ItemOverlay : Form
         if (disposing)
         {
             _releaseTimer.Dispose();
+            _bountiesRetry.Dispose();
             Release();
         }
         base.Dispose(disposing);

@@ -24,6 +24,7 @@ sealed class TrayApp : ApplicationContext
     readonly ToolStripMenuItem _autostartItem;
     readonly CharacterSync _sync;
     readonly GameMonitor _game;
+    FrontWatcher? _front;   // only while the game runs: the open bounties show while it's in front
     // One alarm per job; each is set for when its job is due, then set again.
     readonly System.Windows.Forms.Timer _periodicSync = new(), _updateCheck = new(), _dropsUpload = new();
     readonly ItemOverlay _overlay;
@@ -212,7 +213,22 @@ sealed class TrayApp : ApplicationContext
         Arm(_periodicSync, _lastSyncUtc + TimeSpan.FromMinutes(minutes) - DateTime.UtcNow);
     }
 
-    void OnGameChanged(bool running) => SchedulePeriodicSync();
+    void OnGameChanged(bool running)
+    {
+        SchedulePeriodicSync();
+        ShowBounties();
+    }
+
+    /// <summary>The open bounties stay on screen while the game is in front, if the setting is on.</summary>
+    void ShowBounties()
+    {
+        if (_settings.ShowBounties && _game.Running)
+        {
+            if (_front is null) { _front = new FrontWatcher(); _front.Changed += ShowBounties; }
+        }
+        else { _front?.Dispose(); _front = null; }
+        _overlay.SetBounties(_front?.GameInFront == true);
+    }
 
     /// <summary>
     /// Agents up to 0.4 logged in to pathofexile2.com in their own browser profile (the WebView2 folder). Nothing uses
@@ -251,6 +267,7 @@ sealed class TrayApp : ApplicationContext
         _settingsForm?.Reload();
         SchedulePeriodicSync();   // the intervals may have changed
         _game.Recheck();          // the game log may have been turned on or off
+        ShowBounties();
         _ = _dropFilter.RefreshAsync("settings changed");   // it may have been turned on or off
         if (accountChanged) _ = SyncAsync("the PoE account changed");   // the server reads the characters with it
     }
@@ -665,6 +682,7 @@ sealed class TrayApp : ApplicationContext
             Change: ChangeSettings,
             PauseKeys: paused => { _keysPaused = paused; RegisterKeys(); },
             ChangeLayout: () => Run(_overlay.StartLayoutAsync),
+            TestBountySound: () => Run(_overlay.TestBountySoundAsync),
             OpenHistory: OpenHistory,
             FoundGameLog: () => _gameLog.FoundPath));
         form.FormClosed += (_, _) => { _settingsForm = null; form.Dispose(); };
@@ -696,6 +714,7 @@ sealed class TrayApp : ApplicationContext
         _overlay.PushSettings();
         SchedulePeriodicSync();
         _game.Recheck();
+        ShowBounties();
     }
 
     /// <summary>The group's site (double-click on the icon).</summary>
@@ -730,6 +749,7 @@ sealed class TrayApp : ApplicationContext
     protected override void ExitThreadCore()
     {
         foreach (var alarm in new[] { _periodicSync, _updateCheck, _dropsUpload }) alarm.Dispose();
+        _front?.Dispose();
         _game.Dispose();
         _configWatcher.Dispose();
         _dropFilter.Dispose();
