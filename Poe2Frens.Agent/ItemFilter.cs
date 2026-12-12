@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Poe2Frens.Agent;
 
@@ -7,6 +8,20 @@ sealed record FilterItem(string Name, string Class)
 {
     /// <summary>The part of its sound file's name: "Divine Orb" → "divine_orb" (poe2frens_divine_orb.wav).</summary>
     public string Key { get; } = MakeKey(Name);
+
+    /// <summary>The tier in a waystone's name ("Waystone (Tier 15)" → 15); 0 for any other item, as in the game.</summary>
+    public int WaystoneTier { get; } = NumberIn(Name, @"^Waystone \(Tier (\d+)\)$");
+
+    /// <summary>The level in an uncut gem's name ("Uncut Skill Gem (Level 19)" → 19); 0 for any other item. Filters
+    /// tell uncut gems apart by it (<c>GemLevel 19</c>), as the base type they name has no level ("Uncut Skill Gem").</summary>
+    public int GemLevel { get; } = NumberIn(Name, @"^Uncut \w+ Gem \(Level (\d+)\)$");
+
+    /// <summary>A waystone drops Normal, Magic or Rare, with mods (corrupted too): unlike currency, only its base type,
+    /// class, size and tier are known before the drop.</summary>
+    public bool IsWaystone => Class.Equals("Waystones", StringComparison.OrdinalIgnoreCase);
+
+    static int NumberIn(string name, string pattern) =>
+        Regex.Match(name, pattern, RegexOptions.IgnoreCase) is { Success: true } m ? int.Parse(m.Groups[1].Value) : 0;
 
     static string MakeKey(string name)
     {
@@ -188,14 +203,18 @@ sealed class ItemFilter
     /// One condition for a stackable item: its base type and class are known, it is Normal and 1x1. Only its stack size
     /// and the levels (area, item, drop) are known just at the drop, so they may or may not hold. Everything else is the
     /// plain default of an item with no mods: every True/False property is False (Corrupted, Mirrored, TwiceCorrupted...)
-    /// and every number is 0 (Quality, Sockets...). Anything else may or may not hold.
+    /// and every number is 0 (Quality, Sockets...), but WaystoneTier and GemLevel, which are in the name. Anything else
+    /// may or may not hold. A waystone is the exception: its rarity, mods and the like are known only at the drop.
     /// </summary>
     static Match Evaluate(Rule condition, FilterItem item) => condition.Keyword.ToLowerInvariant() switch
     {
         "basetype" => Text(condition, item.Name),
         "class" => Text(condition, item.Class),
-        "rarity" => Number(condition, 0, RarityValue),
         "width" or "height" => Number(condition, 1, Integer),
+        "waystonetier" => Number(condition, item.WaystoneTier, Integer),
+        "gemlevel" => Number(condition, item.GemLevel, Integer),
+        _ when item.IsWaystone => Match.Maybe,
+        "rarity" => Number(condition, 0, RarityValue),
         "stacksize" or "arealevel" or "itemlevel" or "droplevel" => Match.Maybe,
         _ when condition.Values.Count > 0 && condition.Values.All(v => bool.TryParse(v, out _)) => Number(condition, 0, Boolean),
         _ when condition.Values.Count > 0 && condition.Values.All(v => int.TryParse(v, out _)) => Number(condition, 0, Integer),

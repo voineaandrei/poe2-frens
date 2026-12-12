@@ -425,4 +425,103 @@ public sealed class ItemFilterTests
         // A player's own filter is never taken for a copy, whatever its name says.
         Assert.Null(DropFilter.SourceIn("# poe2frens_ in a comment\nShow\n\tBaseType == \"Divine Orb\"\n"));
     }
+
+    static readonly FilterItem Waystone15 = new("Waystone (Tier 15)", "Waystones");
+
+    /// <summary>Waystones the way NeverSink-like filters treat them: by tier, low tiers hidden, rares louder.</summary>
+    const string WaystonesByTier = """
+        Show # $type->maps $tier->rare_high
+        	WaystoneTier >= 15
+        	Rarity Rare
+        	Class == "Waystones"
+        	SetFontSize 45
+        	SetTextColor 255 0 255 255
+        	PlayAlertSound 4 300
+        	MinimapIcon 0 Purple Square
+
+        Show # $type->maps $tier->high
+        	WaystoneTier >= 15
+        	Class == "Waystones"
+        	SetFontSize 40
+        	SetTextColor 255 255 255 255
+        	SetBackgroundColor 20 20 20 255
+        	PlayAlertSound 4 200
+        	MinimapIcon 1 Purple Square
+
+        Hide # $type->maps $tier->low
+        	WaystoneTier < 10
+        	Class == "Waystones"
+        """;
+
+    [Fact]
+    public void A_waystone_is_known_by_the_tier_in_its_name_and_its_rarity_is_only_known_at_the_drop()
+    {
+        Assert.Equal(15, Waystone15.WaystoneTier);
+        Assert.Equal(0, Divine.WaystoneTier);
+
+        var copy = Copy(WaystonesByTier, Waystone15);
+
+        Assert.Empty(copy.Problems);
+        Assert.DoesNotContain("shown plainly", copy.Text);
+        // Rare or not: a twin above each tier-15 block, with the block's look.
+        Has("""
+            Show # PoE2 Frens: Waystone (Tier 15) (as the block below)
+            	BaseType == "Waystone (Tier 15)"
+            	WaystoneTier >= 15
+            	Rarity Rare
+            """, copy.Text);
+        Has("""
+            	SetFontSize 40
+            	SetTextColor 255 255 255 255
+            	SetBackgroundColor 20 20 20 255
+            """, copy.Text);
+        // Seen and heard as the original: rare (purple, louder) or not (white). The walk also follows the original rare
+        // block below its twin, a way the game never takes (the twin already caught every rare), hence Distinct.
+        var heard = Heard(copy.Text, Waystone15, copy.Sounds).Distinct().Order();
+        Assert.Equal(Original(WaystonesByTier, Waystone15).Order(), heard);
+        Assert.Equal(2, Original(WaystonesByTier, Waystone15).Count);
+    }
+
+    static readonly FilterItem UncutSkill19 = new("Uncut Skill Gem (Level 19)", "Uncut Skill Gems");
+
+    /// <summary>Uncut gems the way NeverSink's filter treats them: the base type without the level, then GemLevel.</summary>
+    const string UncutGemsByLevel = """
+        Show # $type->gems->uncut $tier->skill20
+        	GemLevel >= 20
+        	BaseType "Uncut Skill Gem"
+        	SetFontSize 45
+        	PlayAlertSound 6 300
+
+        Show # $type->gems->uncut $tier->skill19
+        	GemLevel 19
+        	BaseType "Uncut Skill Gem"
+        	SetFontSize 42
+        	SetTextColor 20 240 240
+        	PlayAlertSound 2 300
+        	MinimapIcon 1 Cyan Triangle
+
+        Hide # $type->gems->uncut $tier->exhide
+        	BaseType "Uncut Skill Gem" "Uncut Spirit Gem" "Uncut Support Gem"
+        """;
+
+    [Fact]
+    public void An_uncut_gem_is_known_by_the_level_in_its_name()
+    {
+        Assert.Equal(19, UncutSkill19.GemLevel);
+        Assert.Equal(0, Waystone15.GemLevel);
+        Assert.Equal(0, Divine.GemLevel);
+
+        var copy = Copy(UncutGemsByLevel, UncutSkill19);
+
+        Assert.Empty(copy.Problems);
+        Has("""
+            Show # PoE2 Frens: Uncut Skill Gem (Level 19)
+            	BaseType == "Uncut Skill Gem (Level 19)"
+            	SetFontSize 42
+            	SetTextColor 20 240 240
+            	CustomAlertSound "poe2frens_uncut_skill_gem__level_19.wav" 300
+            	MinimapIcon 1 Cyan Triangle
+            """, copy.Text);
+        Assert.Equal(new FilterSound("2", null, "300"), Assert.Single(copy.Sounds).Source);
+    }
 }
