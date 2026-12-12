@@ -13,6 +13,8 @@ namespace Poe2Frens.Agent;
 /// Until the page reports anything, nothing of the window is left.
 /// It hosts the server's overlay.html (the item is drawn there, like on the site) and passes it messages.
 /// The window never takes focus by itself; after a click on it, focus goes back to the window that had it (the game).
+/// The one exception: while the page's stake field is in use (the crafting gamble's own stake), the window keeps the
+/// keyboard, so the keys go to the field and not to the game, until the page says the typing ended.
 /// It shows over the game only in Windowed or Windowed Fullscreen mode, not in Exclusive Fullscreen.
 /// </summary>
 sealed class ItemOverlay : Form
@@ -37,6 +39,7 @@ sealed class ItemOverlay : Form
     bool _ready;
     IntPtr _previousForeground;
     bool _layoutMode;                 // the zones are being moved: the overlay keeps the clicks and the focus
+    bool _typing;                     // the page's stake field is in use: the overlay keeps the keyboard
 
     /// <summary>The page couldn't be loaded (the server is down or unreachable): a message for the player.</summary>
     public event Action<string>? PageFailed;
@@ -255,10 +258,17 @@ sealed class ItemOverlay : Form
                     (int)Math.Ceiling(r[2].GetDouble() * scale), (int)Math.Ceiling(r[3].GetDouble() * scale))).ToList());
                 break;
             case "refocus":
+                _typing = false;
                 GiveFocusBack();
+                break;
+            case "typing":
+                // The page's stake field took or lost the focus: the keys go to it, then back to the game.
+                _typing = root.TryGetProperty("on", out var on) && on.ValueKind == JsonValueKind.True;
+                if (_typing) TakeKeyboard(); else GiveFocusBack();
                 break;
             case "empty":
                 if (_layoutMode) break;
+                _typing = false;
                 Hide();
                 GiveFocusBack();
                 _releaseTimer.Start();
@@ -294,9 +304,33 @@ sealed class ItemOverlay : Form
     /// <summary>If the overlay has the focus now, gives it back to the game (and says so in the log).</summary>
     void KeepGameFocused(string why)
     {
-        if (GetForegroundWindow() != Handle || _layoutMode) return;
+        if (GetForegroundWindow() != Handle || _layoutMode || _typing) return;
         Log.Info($"Item overlay: had the focus ({why}); giving it back.");
         GiveFocusBack();
+    }
+
+    /// <summary>
+    /// The overlay takes the keyboard from the game while the player types in the page (the stake field). Windows lets
+    /// it: the click on the field was the last input, and it came to this window.
+    /// </summary>
+    void TakeKeyboard()
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground != Handle && foreground != IntPtr.Zero) _previousForeground = foreground;
+        if (foreground != Handle && !SetForegroundWindow(Handle))
+        {
+            Log.Warn("Item overlay: Windows refused the keyboard for the stake field.");
+            _typing = false;
+            return;
+        }
+        _controller?.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+    }
+
+    /// <summary>The player clicked the game (or another window) while typing: the keyboard went with the click.</summary>
+    protected override void OnDeactivate(EventArgs e)
+    {
+        _typing = false;
+        base.OnDeactivate(e);
     }
 
     void GiveFocusBack()

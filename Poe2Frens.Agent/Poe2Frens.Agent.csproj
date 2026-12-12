@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Poe2Frens</AssemblyName>
     <RootNamespace>Poe2Frens.Agent</RootNamespace>
-    <Version>0.6.9</Version>
+    <Version>0.6.10</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <!-- The WebView2 package also brings the WPF variant, which we don't use. -->
     <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
