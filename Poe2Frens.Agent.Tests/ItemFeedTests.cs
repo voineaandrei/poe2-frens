@@ -15,4 +15,12 @@ public sealed class ItemFeedTests
     [InlineData("""[]""", null)]
     public void LiveType_ReadsTheMessageType(string json, string? expected) =>
         Assert.Equal(expected, ItemFeed.LiveType(json));
+
+    [Fact]
+    public void LiveMessage_CarriesItsData()
+    {
+        var (type, data) = ItemFeed.LiveMessage("""{"type":"resend-log","data":{"since":"2026-12-11T19:00:00Z"}}""")!.Value;
+        Assert.Equal(AgentTypes.ResendLog, type);
+        Assert.Equal("2026-12-11T19:00:00Z", data?["since"]?.GetValue<string>());
+    }
 }

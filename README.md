@@ -44,6 +44,13 @@ yours is elsewhere, set it there (or with Browse in the settings); if that file 
   (with the zone), a zone entered (code, name, area level) and a passive allocated or removed (id and name).
 - **Never sent:** chat and whispers, other players (their names, their level-ups and deaths), server addresses,
   or any raw line.
+- A level-up or death counts only for your account's characters, which the agent learns from the server (poe.ninja
+  lists a new character an hour or two after it's made). Until then, a name it doesn't know waits on your PC
+  (`clientlog.json`, at most a day): once the account's characters name it, its level-ups and deaths go out with
+  their real times; another player's never do.
+- **Reading again, when the admin asks** (`resend-log` on the server): the agent reads Client.txt again from a time
+  (it finds that line by its time, so only that part is read) with the names it knows now, sends the events (the
+  server skips the ones it has) and reports how many. Never on its own, never at startup.
 - When a friend is the first of the group to reach a level or a zone in a league, it pops up on your screen
   (with the item overlay). Both are settings (the settings key, F9): "Show when a friend gets somewhere first" and
   "Send my levels, zones and passives (game log)".

@@ -45,6 +45,46 @@ public class ClientLogParserTests
     }
 
     [Fact]
+    public void ANewCharactersLevelUps_WaitUntilASyncNamesIt()
+    {
+        // A new league: poe.ninja lists the character an hour or two late, and the log never says it's ours.
+        EnterZone("G1_1", 1, "The Riverbank", character: null);
+        Feed(": Mira_New (Ranger) is now level 2");
+        Feed(": Mira_New has been slain.");
+        Feed(": Mira_New (Ranger) is now level 3");
+        Assert.Empty(_events);
+        Assert.Empty(_parser.ReleaseKnown(() => [Me, Alt], 1, Start.ToUniversalTime()));   // the sync doesn't name it yet
+
+        var released = _parser.ReleaseKnown(() => [Me, Alt, "Mira_New"], 2, Start.ToUniversalTime());
+
+        Assert.Equal(["level", "death", "level"], released.Select(e => e.Type));
+        Assert.All(released, e => Assert.Equal("Mira_New", e.Character));
+        Assert.Equal(new LogEvent("Mira_New", "level", Utc(3), "2", "Ranger", 2), released[0]);
+        Assert.Equal("G1_1", released[1].Value);   // the death keeps its zone
+        Assert.Empty(_parser.State.Strangers);
+        // Now the log knows who plays: the zone it entered goes out with the character too.
+        var zone = Assert.Single(_parser.FlushQuiet(Start.ToUniversalTime().AddMinutes(1)));
+        Assert.Equal(("zone", "G1_1", "Mira_New"), (zone.Type, zone.Value, zone.Character));
+    }
+
+    [Fact]
+    public void AStrangersLevelUps_NeverLeave_AndAreDroppedAfterADay()
+    {
+        Feed(": Stranger (Monk) is now level 50");
+        var names = 0;
+        IEnumerable<string> Known() { names++; return [Me, Alt]; }
+
+        Assert.Empty(_parser.ReleaseKnown(Known, 1, Start.ToUniversalTime()));
+        Assert.Empty(_parser.ReleaseKnown(Known, 1, Start.ToUniversalTime()));   // same names: not read again
+        Assert.Equal(1, names);
+        Assert.Single(_parser.State.Strangers);
+
+        Assert.Empty(_parser.ReleaseKnown(Known, 1, Start.ToUniversalTime() + ClientLogParser.StrangerWait + TimeSpan.FromMinutes(1)));
+        Assert.Empty(_parser.State.Strangers);
+        Assert.Empty(_events);
+    }
+
+    [Fact]
     public void OtherPlayers_AreNeverSent()
     {
         Feed(": Stranger (Monk) is now level 50");

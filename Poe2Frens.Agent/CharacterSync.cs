@@ -31,7 +31,7 @@ sealed class CharacterState
 /// and learns the account's characters. The server reads the characters themselves (gear, passives, skills) from
 /// poe.ninja; the agent only needs their names, to recognize them in the game log.
 /// </summary>
-sealed class CharacterSync(Func<Settings> settings)
+sealed class CharacterSync(Func<Settings> settings, Action<string>? resendLog = null)
 {
     static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
@@ -59,8 +59,10 @@ sealed class CharacterSync(Func<Settings> settings)
                 AccountProblem = account.Problem,
             };
         }
-        var (serverProblem, sendLogs) = await ReportSyncAsync(config, result);
+        var (serverProblem, sendLogs, resendSince) = await ReportSyncAsync(config, result);
         if (sendLogs) await LogUpload.SendAsync(config, "requested by the admin");
+        // The admin asked to read the game log again, and the request was waiting for this agent (it wasn't connected).
+        if (resendSince is not null) resendLog?.Invoke(resendSince);
         return result with { ServerProblem = serverProblem ?? result.ServerProblem };
     }
 
@@ -162,9 +164,10 @@ sealed class CharacterSync(Func<Settings> settings)
 
     /// <summary>
     /// Tells the server the agent is alive, so the site shows the last sync even when nothing changed.
-    /// Returns the server problem (or null) and whether the admin requested the logs.
+    /// Returns the server problem (or null), whether the admin requested the logs, and the time to read the game log
+    /// again from, when the admin asked for it.
     /// </summary>
-    static async Task<(string? Problem, bool SendLogs)> ReportSyncAsync(Settings config, SyncResult result)
+    static async Task<(string? Problem, bool SendLogs, string? ResendSince)> ReportSyncAsync(Settings config, SyncResult result)
     {
         var status = result.Status switch
         {
@@ -174,10 +177,12 @@ sealed class CharacterSync(Func<Settings> settings)
         };
         var reply = await ServerApi.PostJsonAsync(config, "/api/sync",
             new { status, agentVersion = Application.ProductVersion, detail = result.Error }, ServerApi.Default);
-        if (reply.Ok) return (null, reply.Body?["sendLogs"] is JsonValue v && v.TryGetValue<bool>(out var send) && send);
+        if (reply.Ok)
+            return (null, reply.Body?["sendLogs"] is JsonValue v && v.TryGetValue<bool>(out var send) && send,
+                reply.Body?["resendLogSince"] is JsonValue r && r.TryGetValue<string>(out var since) && since.Length > 0 ? since : null);
 
         Log.Warn($"Could not notify the server: {reply.Error}");
-        return (Problem(reply), false);
+        return (Problem(reply), false, null);
     }
 
     static string Problem(ServerReply reply) => reply.Outcome switch
@@ -186,6 +191,10 @@ sealed class CharacterSync(Func<Settings> settings)
         _ when reply.Status == 401 => "The server doesn't recognize you. Connect through Tailscale (or ask the admin for a new token).",
         _ => $"The server answered with an error ({reply.Status}: {reply.Error}).",
     };
+
+    /// <summary>Goes up each time a sync saves the account's characters: the game log then checks its strangers again.</summary>
+    public static int NamesVersion => Volatile.Read(ref _namesVersion);
+    static int _namesVersion;
 
     /// <summary>The names of the account's characters, from the last sync (the game log only names them).</summary>
     public static IEnumerable<string> KnownNames() =>
@@ -212,5 +221,6 @@ sealed class CharacterSync(Func<Settings> settings)
         var state = LoadState();
         foreach (var (id, c) in characters) state[id] = c;
         AtomicFile.WriteAllText(AppPaths.StateFile, JsonSerializer.Serialize(state, Indented));
+        Interlocked.Increment(ref _namesVersion);
     }
 }

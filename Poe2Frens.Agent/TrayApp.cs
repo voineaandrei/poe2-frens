@@ -66,7 +66,7 @@ sealed class TrayApp : ApplicationContext
     public TrayApp(Version? updatedFrom)
     {
         _updatedFrom = updatedFrom;
-        _sync = new CharacterSync(() => _settings);
+        _sync = new CharacterSync(() => _settings, since => _gameLog?.Reread(since, "asked at a sync"));
         _announcedName = _settings.FriendName;
 
         _statusItem = new ToolStripMenuItem("Not synced yet") { Enabled = false };
@@ -551,7 +551,7 @@ sealed class TrayApp : ApplicationContext
     /// <summary>An event from the server: a friend's item to show, or the same item again (restart its countdown).</summary>
     /// <summary>A typed message from the server on the item connection (UI thread): what the agent used to learn only at
     /// its next sync.</summary>
-    void OnServerMessage(string type)
+    void OnServerMessage(string type, JsonNode? data)
     {
         switch (type)
         {
@@ -560,6 +560,10 @@ sealed class TrayApp : ApplicationContext
                 break;
             case AgentTypes.SendLogs:
                 _ = LogUpload.SendAsync(_settings, "requested by the admin");
+                break;
+            case AgentTypes.ResendLog:
+                if (data?["since"] is JsonValue v && v.TryGetValue<string>(out var since)) _gameLog.Reread(since, "requested by the admin");
+                else Log.Warn("Item feed: a re-read request without a time; ignored.");
                 break;
             default:
                 Log.Info($"Item feed: a message this version doesn't know ({type}).");

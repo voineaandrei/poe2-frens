@@ -47,7 +47,11 @@ this one, in `../server`.
   pathofexile2.com, and no scraping.
 - The game's `Client.txt` (`ClientLog.cs`) gives levels, deaths, zones and passives. Only parsed events leave the PC:
   never chat (lines whose text starts with `@ # $ & %`), other players' names or server addresses. A level-up or death
-  counts only for the account's own characters (state.json, or named by `Character X has ... build`).
+  counts only for the account's own characters (state.json, or named by `Character X has ... build`, a line the game
+  stopped writing in Dec 2026); an unknown name's level-ups and deaths wait in the parser's `Strangers` until a sync
+  names them (at most a day), so a new character's first hours aren't lost.
+- The game log is read again only when the server asks (`resend-log` on the item connection, or `resendLogSince` in the
+  sync's answer): `ClientLog.Reread`, from a time found by a binary search on the lines' times. Never at startup.
 
 ## Build and run
 
@@ -104,7 +108,7 @@ The direction agreed on; don't build a different way meanwhile. Until they land,
   envelope `{ type, data }` with types from one closed list. No type guessed from the text (today a meme is
   recognized by its "Meme: " prefix).
 - Admin commands to an agent (memes, log requests) go through the live channel when the agent is online. Log
-  requests already do: `send-logs` on the item connection (Conventions, above).
+  requests already do: `send-logs` and `resend-log` on the item connection (Conventions, above).
 - One time format everywhere (UTC "yyyy-MM-ddTHH:mm:ssZ"), through one helper on each side.
 
 ## Style

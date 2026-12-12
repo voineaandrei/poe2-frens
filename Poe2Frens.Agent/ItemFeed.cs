@@ -13,10 +13,10 @@ namespace Poe2Frens.Agent;
 /// as online, and senders know we won't see their items. It also tells the server whether PoE2 is running
 /// (<c>InGame</c>, from <see cref="GameMonitor"/>): the bounty board counts the friends in the game, not every open agent.
 /// <c>onEvent</c> runs on the UI thread, so it can touch the windows directly.
-/// The same connection brings typed messages (<c>live</c>, <see cref="AgentTypes"/>) to <c>onLive</c>, and
+/// The same connection brings typed messages (<c>live</c>, <see cref="AgentTypes"/>) to <c>onLive</c> (type and data), and
 /// <c>onConnected</c> runs after each (re)connection, when the agent reads again what it may have missed.
 /// </summary>
-sealed class ItemFeed(Func<Settings> settings, Func<bool> inGame, Action<JsonObject> onEvent, Action<string> onLive, Action onConnected)
+sealed class ItemFeed(Func<Settings> settings, Func<bool> inGame, Action<JsonObject> onEvent, Action<string, JsonNode?> onLive, Action onConnected)
 {
     static readonly TimeSpan CheckSettingsEvery = TimeSpan.FromSeconds(3);
     // Connecting again after a failure: 5 s, 10 s, 20 s, then every 30 s (ServerApi.Backoff, like every other request).
@@ -156,7 +156,7 @@ sealed class ItemFeed(Func<Settings> settings, Func<bool> inGame, Action<JsonObj
             built.Reconnected += _ => { _ui.Post(_ => { Log.Info("Item feed: connected again."); ownSent = itemsSent = gameSent = null; onConnected(); }, null); return Task.CompletedTask; };
             built.On<JsonElement>("live", e => _ui.Post(_ =>
             {
-                try { if (LiveType(e.GetRawText()) is { } type) onLive(type); }
+                try { if (LiveMessage(e.GetRawText()) is var (type, data)) onLive(type, data); }
                 catch (Exception ex) { Log.Error("Couldn't handle a message from the server", ex); }
             }, null));
             // A closed connection is noticed by the loop above (State == Disconnected), with or without an error.
@@ -165,8 +165,12 @@ sealed class ItemFeed(Func<Settings> settings, Func<bool> inGame, Action<JsonObj
     }
 
     /// <summary>The type of a <c>live</c> message (<c>{ type, data }</c>); null when it has none.</summary>
-    internal static string? LiveType(string json) =>
-        JsonNode.Parse(json) is JsonObject o && o["type"] is JsonValue v && v.TryGetValue<string>(out var type) && type.Length > 0 ? type : null;
+    internal static string? LiveType(string json) => LiveMessage(json)?.Type;
+
+    /// <summary>A <c>live</c> message's type and data (<c>{ type, data }</c>); null when it has no type.</summary>
+    internal static (string Type, JsonNode? Data)? LiveMessage(string json) =>
+        JsonNode.Parse(json) is JsonObject o && o["type"] is JsonValue v && v.TryGetValue<string>(out var type) && type.Length > 0
+            ? (type, o["data"]?.DeepClone()) : null;
 
     /// <summary>Reconnects at once, then after 2, 4, 8, 16 s, then every 30 s, for as long as it takes (the server
     /// restarting, sleep, Tailscale down).</summary>
@@ -185,4 +189,6 @@ static class AgentTypes
     public const string DropItems = "drop-items";
     /// <summary>The admin asked for the logs: send them now.</summary>
     public const string SendLogs = "send-logs";
+    /// <summary>The admin asked to read the game log again (data: <c>{ since }</c>, UTC): <see cref="ClientLog.Reread"/>.</summary>
+    public const string ResendLog = "resend-log";
 }

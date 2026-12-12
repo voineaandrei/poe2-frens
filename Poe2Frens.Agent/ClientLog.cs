@@ -148,7 +148,11 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                     _place = GamePlace.Of(parser.State);
                     if (started) GameStarted?.Invoke();
                 }
-                if (!moreToRead) outbox.AddRange(parser.FlushQuiet(DateTime.UtcNow));
+                if (!moreToRead)
+                {
+                    outbox.AddRange(parser.FlushQuiet(DateTime.UtcNow));
+                    outbox.AddRange(parser.ReleaseKnown(CharacterSync.KnownNames, CharacterSync.NamesVersion, DateTime.UtcNow));
+                }
 
                 if (outbox.Count == 0 && readUpTo != state.Offset)
                 {
@@ -264,6 +268,159 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
         var text = Encoding.UTF8.GetString(buffer, 0, n);
         var end = text.IndexOf('\n');
         return end < 0 ? text : text[..end].TrimEnd('\r');
+    }
+
+    // ---------- Reading again, when the server asks ----------
+
+    int _rereading;   // 1 while a re-read runs: a request on the connection and one at a sync don't read twice
+
+    /// <summary>
+    /// The server asked (the admin's <c>resend-log</c>): reads Client.txt again from <paramref name="since"/> (UTC,
+    /// "yyyy-MM-ddTHH:mm:ssZ") with the names the agent knows now, sends the events (the server skips the ones it has),
+    /// then tells the server it's done. Never at startup: only on request. Only parsed events leave the PC.
+    /// </summary>
+    public void Reread(string since, string reason)
+    {
+        if (!DateTime.TryParse(since, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var sinceUtc))
+        {
+            Log.Warn($"Game log: the server asked for a re-read from a time I can't read ({since}).");
+            return;
+        }
+        if (Interlocked.Exchange(ref _rereading, 1) == 1) { Log.Info($"Game log: already reading again ({reason})."); return; }
+        _ = Task.Run(async () =>
+        {
+            try { await RereadAsync(sinceUtc, since, reason, _stop.Token); }
+            catch (OperationCanceledException) { /* the agent is closing: the server asks again next time */ }
+            catch (Exception ex) { Log.Error("Game log: reading again failed", ex); }
+            finally { Volatile.Write(ref _rereading, 0); }
+        });
+    }
+
+    async Task RereadAsync(DateTime sinceUtc, string since, string reason, CancellationToken stop)
+    {
+        var s = settings();
+        var path = _path ?? (s.ClientLogPath.Length > 0 && File.Exists(s.ClientLogPath) ? s.ClientLogPath : null);
+        string? problem = !s.ReadGameLog ? "the game log is off in the agent's settings"
+            : path is null ? "Client.txt wasn't found" : null;
+        var events = new List<LogEvent>();
+        if (problem is null)
+        {
+            Log.Info($"Game log: reading again from {sinceUtc.ToLocalTime():yyyy-MM-dd HH:mm} ({reason}).");
+            try { events = ReadSince(path!, sinceUtc, [.. CharacterSync.KnownNames()]); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { problem = $"can't read Client.txt ({ex.Message})"; }
+        }
+
+        for (var i = 0; i < events.Count; i += BatchSize)
+        {
+            var batch = events.GetRange(i, Math.Min(BatchSize, events.Count - i));
+            var reply = await ServerApi.PostJsonAsync(s, "/api/log-events", new { events = batch, resend = true }, ServerApi.Default, stop);
+            if (!reply.Ok)
+            {
+                // The server keeps the request: it asks again at the next sync.
+                Log.Warn($"Game log: the server didn't take the events read again ({reply.Error}); it asks again later.");
+                return;
+            }
+        }
+        var done = await ServerApi.PostJsonAsync(s, "/api/log-events/resent", new { since, events = events.Count, problem }, ServerApi.Default, stop);
+        Log.Info(problem is null
+            ? $"Game log: read again from {sinceUtc.ToLocalTime():yyyy-MM-dd HH:mm}: {events.Count} events sent{(done.Ok ? "" : $" (the server didn't take the report: {done.Error})")}."
+            : $"Game log: couldn't read again: {problem}.");
+    }
+
+    /// <summary>
+    /// The events of the lines from <paramref name="sinceUtc"/> to the end of the file as it is now, parsed afresh with
+    /// <paramref name="ownNames"/> as the account's characters. Finds the first line by its time (a binary search), so
+    /// only the part from that time on is read, not a file of 100+ MB.
+    /// </summary>
+    internal static List<LogEvent> ReadSince(string path, DateTime sinceUtc, IReadOnlyCollection<string> ownNames)
+    {
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var parser = new ClientLogParser(new ParserState { OwnNames = [.. ownNames.Distinct()] });
+        var events = new List<LogEvent>();
+        var offset = FindTime(file, sinceUtc);
+        var end = file.Length;   // what comes after is the usual reading's
+        while (offset < end)
+        {
+            var (lines, next) = ReadLines(file, offset);
+            if (next <= offset) break;
+            foreach (var line in lines) events.AddRange(parser.Feed(line, () => []));
+            offset = next;
+        }
+        events.AddRange(parser.FlushQuiet(DateTime.UtcNow));
+        return events;
+    }
+
+    /// <summary>Where the first line at or after <paramref name="sinceUtc"/> starts (the file's length if none): a binary
+    /// search on the lines' times, then a short walk from the last line found before it.</summary>
+    internal static long FindTime(Stream file, DateTime sinceUtc)
+    {
+        long lo = 0, hi = file.Length;   // lo: 0 or the start of a line older than sinceUtc
+        while (hi - lo > 64 * 1024)
+        {
+            var mid = lo + (hi - lo) / 2;
+            var (start, time) = TimedLineAt(file, mid);
+            if (time is { } t && t < sinceUtc) lo = start;
+            else hi = mid;
+        }
+        var at = lo;
+        while (at < file.Length)
+        {
+            var (line, next) = ReadLineAt(file, at);
+            if (ClientLogParser.LineTimeUtc(line) is { } t && t >= sinceUtc) return at;
+            at = next;
+        }
+        return file.Length;
+    }
+
+    /// <summary>The first line with a time that starts at or after <paramref name="pos"/>: its start and time (null: none
+    /// in the next lines).</summary>
+    static (long Start, DateTime? Time) TimedLineAt(Stream file, long pos)
+    {
+        var start = NextLineStart(file, pos);
+        for (var i = 0; i < 100 && start < file.Length; i++)
+        {
+            var (line, next) = ReadLineAt(file, start);
+            if (ClientLogParser.LineTimeUtc(line) is { } time) return (start, time);
+            start = next;
+        }
+        return (start, null);
+    }
+
+    /// <summary>The start of the first line at or after <paramref name="pos"/>.</summary>
+    static long NextLineStart(Stream file, long pos)
+    {
+        if (pos <= 0) return 0;
+        var buffer = new byte[4096];
+        file.Position = pos - 1;
+        while (true)
+        {
+            var at = file.Position;
+            var n = file.Read(buffer, 0, buffer.Length);
+            if (n == 0) return file.Length;
+            var newline = Array.IndexOf(buffer, (byte)'\n', 0, n);
+            if (newline >= 0) return at + newline + 1;
+        }
+    }
+
+    /// <summary>The line starting at <paramref name="start"/> (without its line end, at most 64 KB of it) and where the next one starts.</summary>
+    static (string Line, long Next) ReadLineAt(Stream file, long start)
+    {
+        const int MaxLine = 64 * 1024;
+        var buffer = new byte[4096];
+        var bytes = new MemoryStream();
+        file.Position = start;
+        var read = 0L;   // bytes of this line read so far
+        while (true)
+        {
+            var n = file.Read(buffer, 0, buffer.Length);
+            if (n == 0) return (Text(), file.Length);
+            var newline = Array.IndexOf(buffer, (byte)'\n', 0, n);
+            var take = newline >= 0 ? newline : n;
+            if (bytes.Length < MaxLine) bytes.Write(buffer, 0, (int)Math.Min(take, MaxLine - bytes.Length));
+            if (newline >= 0) return (Text(), start + read + newline + 1);
+            read += n;
+        }
+        string Text() => Encoding.UTF8.GetString(bytes.GetBuffer(), 0, (int)bytes.Length).TrimEnd('\r');
     }
 
     // ---------- Finding Client.txt ----------
@@ -391,6 +548,10 @@ sealed class ParserState
     public string? AreaName { get; set; }
     /// <summary>Events seen while the character wasn't known yet (after logging in, in a hideout): they get the next one named.</summary>
     public List<LogEvent> Waiting { get; set; } = [];
+    /// <summary>Level-ups and deaths of names the agent doesn't know (yet): a new character before poe.ninja lists it,
+    /// or another player in the party. They leave the PC only once the account's characters name them; after a day,
+    /// they're dropped.</summary>
+    public List<LogEvent> Strangers { get; set; } = [];
 
     public ParserState Clone() => JsonSerializer.Deserialize<ParserState>(JsonSerializer.Serialize(this))!;
 }
@@ -414,8 +575,13 @@ sealed class PendingZone
 sealed partial class ClientLogParser(ParserState state)
 {
     const int MaxWaiting = 2000;
+    const int MaxStrangers = 2000;
+    /// <summary>A stranger's level-up waits this long for the account's characters to name it (poe.ninja lists a new
+    /// character an hour or two late), then it's dropped.</summary>
+    internal static readonly TimeSpan StrangerWait = TimeSpan.FromDays(1);
     public ParserState State { get; } = state;
     HashSet<string>? _own;
+    int _namesChecked = -1;   // the version of the known names the strangers were last checked against
 
     [GeneratedRegex(@"^: (\S+) \(([^)]+)\) is now level (\d+)$")] private static partial Regex LevelUp();
     [GeneratedRegex(@"^: (\S+) has been slain\.$")] private static partial Regex Death();
@@ -472,16 +638,18 @@ sealed partial class ClientLogParser(ParserState state)
         else if ((m = LevelUp().Match(body)).Success)
         {
             var name = m.Groups[1].Value;
-            if (!IsOwn(name, knownNames)) return events;
+            var e = new LogEvent(name, "level", at, m.Groups[3].Value, m.Groups[2].Value, int.Parse(m.Groups[3].Value));
+            if (!IsOwn(name, knownNames)) { Stranger(e); return events; }
             Identify(name, events);
-            events.Add(new LogEvent(name, "level", at, m.Groups[3].Value, m.Groups[2].Value, int.Parse(m.Groups[3].Value)));
+            events.Add(e);
         }
         else if ((m = Death().Match(body)).Success)
         {
             var name = m.Groups[1].Value;
-            if (!IsOwn(name, knownNames)) return events;
+            var e = new LogEvent(name, "death", at, State.AreaCode ?? "", State.AreaName, 0);
+            if (!IsOwn(name, knownNames)) { Stranger(e); return events; }
             Identify(name, events);
-            events.Add(new LogEvent(name, "death", at, State.AreaCode ?? "", State.AreaName, 0));
+            events.Add(e);
         }
         else if ((m = Passive().Match(body)).Success)
         {
@@ -509,6 +677,36 @@ sealed partial class ClientLogParser(ParserState state)
             && nowUtc - at > TimeSpan.FromSeconds(20))
             CloseZone(events);
         return events;
+    }
+
+    /// <summary>
+    /// The strangers' events whose names the account's characters now name (a new character poe.ninja listed late),
+    /// oldest first; the ones older than <see cref="StrangerWait"/> are dropped. The names are read again only when
+    /// <paramref name="namesVersion"/> changed (a sync saved new ones), so a party member's level-up costs nothing while
+    /// it waits.
+    /// </summary>
+    public List<LogEvent> ReleaseKnown(Func<IEnumerable<string>> knownNames, int namesVersion, DateTime nowUtc)
+    {
+        var events = new List<LogEvent>();
+        if (State.Strangers.Count == 0) return events;
+        var oldest = (nowUtc - StrangerWait).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        var expired = State.Strangers.RemoveAll(e => string.CompareOrdinal(e.At, oldest) < 0);
+        if (namesVersion == _namesChecked && expired == 0) return events;
+        _namesChecked = namesVersion;
+        _own = [.. State.OwnNames, .. knownNames()];
+        foreach (var n in _own) if (!State.OwnNames.Contains(n)) State.OwnNames.Add(n);
+        var known = State.Strangers.Where(e => _own.Contains(e.Character)).ToList();
+        if (known.Count == 0) return events;
+        State.Strangers.RemoveAll(known.Contains);
+        // Their character played while the log named nobody: the events that waited are its (the newest one's).
+        if (State.Current is null) Identify(known[^1].Character, events);
+        events.AddRange(known);
+        return events;
+    }
+
+    void Stranger(LogEvent e)
+    {
+        if (State.Strangers.Count < MaxStrangers) State.Strangers.Add(e);
     }
 
     bool IsOwn(string name, Func<IEnumerable<string>> knownNames)
@@ -545,6 +743,11 @@ sealed partial class ClientLogParser(ParserState state)
         if (zone.Character is { } name) events.Add(e with { Character = name });
         else Add(events, e);
     }
+
+    /// <summary>The line's local time ("2026/06/17 17:46:38 ..."), as UTC; null when the line doesn't start with one.</summary>
+    internal static DateTime? LineTimeUtc(string line) =>
+        line.Length >= 19 && DateTime.TryParseExact(line.AsSpan(0, 19), "yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var local)
+            ? local.ToUniversalTime() : null;
 
     /// <summary>The line's local time ("2026/06/17 17:46:38"), as UTC.</summary>
     static bool TryTime(string line, out string at)
