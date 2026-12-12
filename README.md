@@ -26,7 +26,12 @@ menu → Settings → "Open config.json" for all the other settings.
 
 In game: Ctrl+Shift+S shares the item under the mouse with the friends online, F9 opens the item share settings, and
 F10 shows the last items your friends shared, to see one again after it went from the screen (F10 again closes them).
-Each key can be changed in the settings.
+Each key can be changed in the settings. A new bounty and a completed one come with a sound: "Bounty sounds" there sets
+how loud, or turns it off (0).
+
+While the game is in front, the open bounties stay on screen as small icons with your count; the mouse on one shows
+everyone's progress. A click on the small poster hides the icons, dragging it moves them, and "Show the open bounties in
+game" in the settings turns them off (the overlay's browser then closes again when nothing is on screen).
 
 The agent's data lives in `%LOCALAPPDATA%\Poe2Frens` (settings, logs). Agents up to 0.4 logged in to
 pathofexile2.com; from 0.5 that login isn't needed, and the agent deletes its old browser profile (the `WebView2`

@@ -16,6 +16,8 @@ this one, in `../server`.
 ## When the agent acts (no fixed tick)
 
 - config.json is read once at startup and kept in memory; `FileWatcher` reloads it when the file is edited by hand.
+- `FrontWatcher`: whether the game is in front, from Windows' event, only while it runs. `ItemOverlay.SetBounties` then
+  shows the open bounties (the page gets `bounties: true` with the settings) and keeps the page open meanwhile.
 - `GameMonitor`: the game's start comes from Client.txt (`***** LOG FILE OPENING *****`), its end from Windows (the
   process's Exited event). Only without a game log does it look for the game, once a minute.
 - `TrayApp` has one alarm (one-shot timer) per job: the periodic sync with the server, the update check (6 h), the

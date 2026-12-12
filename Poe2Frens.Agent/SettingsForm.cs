@@ -18,6 +18,7 @@ sealed class SettingsForm : Form
         Action<Action<Settings>> Change,
         Action<bool> PauseKeys,   // true while a new key is being chosen: the current keys mustn't act
         Action ChangeLayout,
+        Action TestBountySound,
         Action OpenHistory,
         Func<string?> FoundGameLog);   // the Client.txt found automatically, if any
 
@@ -26,12 +27,15 @@ sealed class SettingsForm : Form
     (string Which, Label Key, Button Change)? _choosing;
     readonly IntPtr _previousForeground = GetForegroundWindow();
     readonly Label _shareKey = KeyLabel(), _settingsKey = KeyLabel(), _recentKey = KeyLabel(), _duration = new() { AutoSize = true, Anchor = AnchorStyles.Left };
-    readonly CheckBox _allow = Check("Show friends' items"), _pinned = Check("Keep items until closed"), _own = Check("Show my own shares"),
+    readonly CheckBox _allow = Check("Show friends' items"), _pinned = Check("Keep items until closed"), _own = Check("Show my own shares"), _bounties = Check("Show the open bounties in game"),
         _firsts = Check("Show when a friend gets somewhere first"), _gameLog = Check("Send my levels, zones and passives (game log)");
     readonly Label _logPath = new() { AutoSize = false, Width = 300, Height = 34, Anchor = AnchorStyles.Left, AutoEllipsis = true };
     readonly Button _logAuto = new() { Text = "Automatic", AutoSize = true };
     readonly ToolTip _tips = new();
     readonly TrackBar _durationBar = new() { Minimum = 3, Maximum = 60, TickFrequency = 3, SmallChange = 1, LargeChange = 5, Width = 200, AutoSize = false, Height = 30 };
+    readonly TrackBar _bountyBar = new() { Minimum = 0, Maximum = 100, TickFrequency = 10, SmallChange = 5, LargeChange = 10, Width = 200, AutoSize = false, Height = 30 };
+    readonly Label _bounty = new() { AutoSize = true, Anchor = AnchorStyles.Left };
+    readonly System.Windows.Forms.Timer _bountyTest = new() { Interval = 400 };   // the slider stopped: play the sound once
     bool _filling;
 
     public SettingsForm(Actions actions)
@@ -64,6 +68,10 @@ sealed class SettingsForm : Form
         grid.Controls.Add(_durationBar);
         grid.Controls.Add(_duration);
         AddFullRow(grid, _own);
+        AddFullRow(grid, _bounties);
+        grid.Controls.Add(new Label { Text = "Bounty sounds", AutoSize = true, Anchor = AnchorStyles.Left });
+        grid.Controls.Add(_bountyBar);
+        grid.Controls.Add(_bounty);
         AddFullRow(grid, Separator());
         AddFullRow(grid, _firsts);
         AddFullRow(grid, _gameLog);
@@ -91,6 +99,7 @@ sealed class SettingsForm : Form
         _allow.CheckedChanged += (_, _) => Save(s => s.AllowItemOverlays = _allow.Checked);
         _pinned.CheckedChanged += (_, _) => Save(s => s.PinItemsByDefault = _pinned.Checked);
         _own.CheckedChanged += (_, _) => Save(s => s.ShowMyOwnItems = _own.Checked);
+        _bounties.CheckedChanged += (_, _) => Save(s => s.ShowBounties = _bounties.Checked);
         _firsts.CheckedChanged += (_, _) => Save(s => s.ShowFirsts = _firsts.Checked);
         _gameLog.CheckedChanged += (_, _) => Save(s => s.ReadGameLog = _gameLog.Checked);
         _durationBar.ValueChanged += (_, _) =>
@@ -98,6 +107,14 @@ sealed class SettingsForm : Form
             _duration.Text = $"{_durationBar.Value} s";
             Save(s => s.ItemOverlaySeconds = _durationBar.Value);
         };
+        _bountyBar.ValueChanged += (_, _) =>
+        {
+            _bounty.Text = BountyText();
+            Save(s => s.BountyVolume = _bountyBar.Value);
+            _bountyTest.Stop();
+            if (!_filling && _bountyBar.Value > 0) _bountyTest.Start();
+        };
+        _bountyTest.Tick += (_, _) => { _bountyTest.Stop(); _do.TestBountySound(); };
         Fill();
     }
 
@@ -168,6 +185,7 @@ sealed class SettingsForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         StopChoosing();
+        _bountyTest.Dispose();
         base.OnFormClosed(e);
         if (_previousForeground != IntPtr.Zero) SetForegroundWindow(_previousForeground);
     }
@@ -189,13 +207,18 @@ sealed class SettingsForm : Form
         _allow.Checked = s.AllowItemOverlays;
         _pinned.Checked = s.PinItemsByDefault;
         _own.Checked = s.ShowMyOwnItems;
+        _bounties.Checked = s.ShowBounties;
         _firsts.Checked = s.ShowFirsts;
         _gameLog.Checked = s.ReadGameLog;
         FillGameLog(s);
         _durationBar.Value = Math.Clamp(s.ItemOverlaySeconds, _durationBar.Minimum, _durationBar.Maximum);
         _duration.Text = $"{_durationBar.Value} s";
+        _bountyBar.Value = Math.Clamp(s.BountyVolume, _bountyBar.Minimum, _bountyBar.Maximum);
+        _bounty.Text = BountyText();
         _filling = false;
     }
+
+    string BountyText() => _bountyBar.Value == 0 ? "Off" : $"{_bountyBar.Value}%";
 
     // ---------- Where Client.txt is ----------
 

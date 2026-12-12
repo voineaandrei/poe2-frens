@@ -23,6 +23,8 @@ sealed class Settings
     public string RecentHotkey { get; set; } = "F10";
     public double OverlayOpacity { get; set; } = 0.9;
     public OverlayLayout Layout { get; set; } = new();
+    public bool ShowBounties { get; set; } = true;
+    public int BountyVolume { get; set; } = 60;
     public bool ReadGameLog { get; set; } = true;
     public bool ShowFirsts { get; set; } = true;
     public string ClientLogPath { get; set; } = "";
@@ -93,6 +95,12 @@ sealed class Settings
             "Where shared items and messages appear, and how big. Positions are in screen points from the top-left;",
             "-1 = the default place. Easier from the settings (\"Change layout\").",
         ], s => s.Layout),
+        (nameof(ShowBounties), [
+            "true = the open bounties and everyone's progress stay on screen while the game is in front.",
+        ], s => s.ShowBounties),
+        (nameof(BountyVolume), [
+            "How loud the sounds of a new or completed bounty are, from 0 to 100. 0 = no sound.",
+        ], s => s.BountyVolume),
         (nameof(ReadGameLog), [
             "true = the agent follows the game's log (Client.txt) and sends the server your levels, deaths, zones and passive",
             "points: the site shows your passive tree and who got where first. Chat and other players never leave the PC.",
@@ -215,7 +223,7 @@ sealed class Settings
     }
 }
 
-/// <summary>Where the overlay's two zones are: the shared items and the messages ("Sent to Andrei").</summary>
+/// <summary>Where the overlay's zones are: the shared items, the messages ("Sent to Andrei") and the open bounties.</summary>
 sealed class OverlayLayout
 {
     public double ItemsX { get; set; } = -1;
@@ -224,4 +232,6 @@ sealed class OverlayLayout
     public double ToastsX { get; set; } = -1;
     public double ToastsY { get; set; } = -1;
     public double ToastsScale { get; set; } = 1;
+    public double BountiesX { get; set; } = -1;
+    public double BountiesY { get; set; } = -1;
 }
