@@ -539,6 +539,10 @@ sealed class ParserState
 {
     /// <summary>The character being played, when the log has said it.</summary>
     public string? Current { get; set; }
+    /// <summary>The character played before the last login: after a login the log names the character only at its next
+    /// level-up or death (the game stopped writing "Character X has ... build" in Dec 2026), hours later at a high level,
+    /// so the zones entered meanwhile are this one's (a first must not wait for them).</summary>
+    public string? Last { get; set; }
     /// <summary>Own characters named by the log ("Character X has ... build"): their level-ups and deaths count.</summary>
     public List<string> OwnNames { get; set; } = [];
     /// <summary>The area being generated, not yet sent: its name and its character come a few lines later.</summary>
@@ -659,20 +663,22 @@ sealed partial class ClientLogParser(ParserState state)
         }
         else if (LoggedOut().IsMatch(body))
         {
-            // Back at the login: the next character may be another one.
+            // Back at the login: the next character may be another one. Its zones are the last one's until the log
+            // names it (CloseZone); the rest waits.
             CloseZone(events);
+            State.Last = State.Current ?? State.Last;
             State.Current = null;
             State.Waiting.Clear();
         }
         return events;
     }
 
-    /// <summary>When the game is quiet: the area entered a while ago is sent with the character playing (towns and
-    /// hideouts never name it), so a first in a town shows up without waiting for the next area.</summary>
+    /// <summary>When the game is quiet: the area entered a while ago is sent with the character playing, or the last one
+    /// played (towns and hideouts never name it), so a first in a town shows up without waiting for the next area.</summary>
     public List<LogEvent> FlushQuiet(DateTime nowUtc)
     {
         var events = new List<LogEvent>();
-        if (State.Zone is { } zone && State.Current is not null
+        if (State.Zone is { } zone && (State.Current ?? State.Last) is not null
             && DateTime.TryParse(zone.At, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at)
             && nowUtc - at > TimeSpan.FromSeconds(20))
             CloseZone(events);
@@ -723,6 +729,7 @@ sealed partial class ClientLogParser(ParserState state)
     void Identify(string name, List<LogEvent> events)
     {
         State.Current = name;
+        State.Last = name;
         if (State.Waiting.Count == 0) return;
         events.AddRange(State.Waiting.Select(e => e with { Character = name }));
         State.Waiting.Clear();
@@ -734,13 +741,15 @@ sealed partial class ClientLogParser(ParserState state)
         else if (State.Waiting.Count < MaxWaiting) State.Waiting.Add(e);
     }
 
-    /// <summary>Sends the pending area with the character the log named for it, or else the one playing.</summary>
+    /// <summary>Sends the pending area with the character the log named for it, or else the one playing, or else the one
+    /// played before the login (<see cref="ParserState.Last"/>): a zone never waits for a level-up, so its first is
+    /// announced while it is news.</summary>
     void CloseZone(List<LogEvent> events)
     {
         if (State.Zone is not { } zone) return;
         State.Zone = null;
         var e = new LogEvent("", "zone", zone.At, zone.Code, zone.Name, zone.Level, zone.Seed);
-        if (zone.Character is { } name) events.Add(e with { Character = name });
+        if ((zone.Character ?? State.Current ?? State.Last) is { } name) events.Add(e with { Character = name });
         else Add(events, e);
     }
 

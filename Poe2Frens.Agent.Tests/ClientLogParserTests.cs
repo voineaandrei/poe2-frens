@@ -157,19 +157,38 @@ public class ClientLogParserTests
     }
 
     [Fact]
-    public void AfterLogin_EventsWaitForTheCharacterToBeNamed()
+    public void AfterLogin_ZonesAreTheLastCharactersAtOnce_OtherEventsWaitForTheCharacterToBeNamed()
     {
         EnterZone("G1_4", 4, "The Grelwood", Alt);
         Feed("Async connecting to login.example.com:6112");
         _events.Clear();
 
-        // Logged in on another character: the hideout never names it.
+        // Logged in again: the log names nobody until a level-up or a death (hours, at a high level). The zones are the
+        // last character's, so their firsts go out now; a passive waits (it would land on another character's tree).
         EnterZone("HideoutCanal", 65, "Canal Hideout", null);
+        EnterZone("MapLostTowers", 79, "Lost Towers", null);
         Feed("Successfully allocated passive skill id: projectiles15, name: Projectile Damage");
-        Assert.Empty(_events);
+        Assert.Equal([("HideoutCanal", Alt)], _events.Select(e => (e.Value, e.Character)));
+        Assert.Equal(("MapLostTowers", Alt), (_parser.FlushQuiet(DateTime.UtcNow).Single() is var z ? (z.Value, z.Character) : default));
 
-        EnterZone("MapLostTowers", 79, "Lost Towers", Me);
-        Assert.Equal(["HideoutCanal", "MapLostTowers", "projectiles15"], _events.Select(e => e.Value).Order());
+        // It was another character: from its level-up on, everything is its, the passive that waited too.
+        _events.Clear();
+        Feed($": {Me} (Sorceress) is now level 80");
+        EnterZone("MapBurialBog", 80, "Burial Bog", null);
+        Feed("Generating level 80 area \"MapWetlands\" with seed 1", "DEBUG");
+        Assert.Equal([("projectiles15", Me), ("80", Me), ("MapBurialBog", Me)], _events.Select(e => (e.Value, e.Character)));
+    }
+
+    [Fact]
+    public void BeforeAnyCharacterIsKnown_ZonesWait()
+    {
+        EnterZone("HideoutCanal", 65, "Canal Hideout", null);
+        EnterZone("MapLostTowers", 79, "Lost Towers", null);
+        Assert.Empty(_events);
+        Assert.Empty(_parser.FlushQuiet(DateTime.UtcNow));
+
+        Feed($": {Me} (Sorceress) is now level 80");
+        Assert.Equal(["HideoutCanal", "80"], _events.Select(e => e.Value));
         Assert.All(_events, e => Assert.Equal(Me, e.Character));
     }
 

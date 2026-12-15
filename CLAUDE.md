@@ -54,6 +54,9 @@ this one, in `../server`.
   counts only for the account's own characters (state.json, or named by `Character X has ... build`, a line the game
   stopped writing in Dec 2026); an unknown name's level-ups and deaths wait in the parser's `Strangers` until a sync
   names them (at most a day), so a new character's first hours aren't lost.
+- After a login the log names the character only at its next level-up or death (hours at a high level), so until then
+  a zone goes out as the last character played's (`ParserState.Last`): a first can't wait that long. Everything else
+  (passives) still waits for the name, so a character switch doesn't put them on another tree.
 - The game log is read again only when the server asks (`resend-log` on the item connection, or `resendLogSince` in the
   sync's answer): `ClientLog.Reread`, from a time found by a binary search on the lines' times. Never at startup.
 
