@@ -9,7 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Poe2Frens.DropWatcher</AssemblyName>
     <RootNamespace>Poe2Frens.DropWatcher</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <ApplicationIcon>..\Poe2Frens.Agent\app.ico</ApplicationIcon>
     <!-- Trimmed when published (21 MB instead of 81). Partial: only the .NET libraries are trimmed; TraceEvent stays
          whole, since it uses reflection on itself. -->

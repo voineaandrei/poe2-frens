@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Threading.Channels;
 
 namespace Poe2Frens.DropWatcher;
 
@@ -11,7 +12,7 @@ namespace Poe2Frens.DropWatcher;
 /// </summary>
 sealed class PipeServer : IDisposable
 {
-    readonly List<NamedPipeServerStream> _clients = [];
+    readonly List<Client> _clients = [];
     string? _error = "starting";
     bool _disposed;
 
@@ -34,23 +35,21 @@ sealed class PipeServer : IDisposable
             lock (_clients)
             {
                 if (_disposed) { pipe.Dispose(); return; }
-                if (Send(pipe, Hello())) _clients.Add(pipe);
-                else pipe.Dispose();
+                var client = new Client(pipe);
+                client.Send(Hello());
+                _clients.Add(client);
+                _ = client.RunAsync().ContinueWith(_ => { lock (_clients) _clients.Remove(client); }, TaskScheduler.Default);
             }
         }
     }
 
-    /// <summary>Sends a line to every connected agent; an agent that went away is dropped.</summary>
+    /// <summary>Sends a line to every connected agent, without waiting for any: ETW's thread calls this. An agent that went
+    /// away, or stopped reading, is dropped.</summary>
     public void Broadcast(string line)
     {
         lock (_clients)
         {
-            foreach (var pipe in _clients.ToList())
-            {
-                if (Send(pipe, line)) continue;
-                pipe.Dispose();
-                _clients.Remove(pipe);
-            }
+            foreach (var client in _clients) client.Send(line);
         }
     }
 
@@ -67,18 +66,36 @@ sealed class PipeServer : IDisposable
 
     string Hello() => WatcherProtocol.Write(new WatcherMessage("hello", Version: Installer.Version, Error: _error));
 
-    static bool Send(NamedPipeServerStream pipe, string line)
+    /// <summary>One agent: its lines wait in a queue of its own and are written one after the other, so an agent that hangs
+    /// holds up nobody else.</summary>
+    sealed class Client(NamedPipeServerStream pipe)
     {
-        try
+        readonly Channel<string> _lines = Channel.CreateBounded<string>(1000);
+
+        public void Send(string line)
         {
-            var bytes = Encoding.UTF8.GetBytes(line + "\n");
-            pipe.Write(bytes);
-            pipe.Flush();
-            return true;
+            if (!_lines.Writer.TryWrite(line)) Close();   // a thousand lines unread: it hangs. It connects again when it can
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+
+        public async Task RunAsync()
         {
-            return false;
+            try
+            {
+                await foreach (var line in _lines.Reader.ReadAllAsync())
+                {
+                    await pipe.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"));
+                    await pipe.FlushAsync();
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or OperationCanceledException) { }
+            finally { Close(); }
+        }
+
+        /// <summary>Ends the queue and the pipe, and with it a write that waits.</summary>
+        public void Close()
+        {
+            _lines.Writer.TryComplete();
+            pipe.Dispose();
         }
     }
 
@@ -98,7 +115,7 @@ sealed class PipeServer : IDisposable
         lock (_clients)
         {
             _disposed = true;
-            foreach (var pipe in _clients) pipe.Dispose();
+            foreach (var client in _clients) client.Close();
             _clients.Clear();
         }
     }
