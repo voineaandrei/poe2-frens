@@ -12,9 +12,11 @@ static class ServerLink
 {
     public const int DefaultPort = 5080;
 
-    /// <summary>Null if the server is found and recognizes us; otherwise, the message for the user.</summary>
-    public static async Task<string?> EnsureAsync(Settings settings)
+    /// <summary>Null if the server is found and recognizes us; otherwise, the message for the user. What it learns goes into
+    /// the settings in use when it's learned: config.json may have been edited meanwhile, and that edit stays.</summary>
+    public static async Task<string?> EnsureAsync(Func<Settings> current)
     {
+        var settings = current();
         if (string.IsNullOrWhiteSpace(settings.ServerUrl) || await ProbeAsync(settings.ServerUrl) is { } failure && LogProbe(settings.ServerUrl, failure))
         {
             var found = await DiscoverAsync();
@@ -24,6 +26,7 @@ static class ServerLink
                     : "The group server isn't answering. Check that Tailscale is running.";
 
             Log.Info($"Server found through Tailscale: {found}");
+            settings = current();
             settings.ServerUrl = found;
             settings.Save();
         }
@@ -36,6 +39,7 @@ static class ServerLink
                 ? "The server doesn't recognize you. Connect through Tailscale (or ask the admin for a token)."
                 : "The group server isn't answering. Check that Tailscale is running.";
 
+        settings = current();
         if (name != settings.FriendName)
         {
             Log.Info($"The server knows us as \"{name}\".");

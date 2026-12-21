@@ -38,9 +38,9 @@ sealed class CharacterSync(Func<Settings> settings, Action<string>? resendLog = 
     public async Task<SyncResult> RunAsync()
     {
         // First make sure we know where the server is (searches Tailscale if needed).
-        var config = settings();
-        if (await ServerLink.EnsureAsync(config) is { } problem)
+        if (await ServerLink.EnsureAsync(settings) is { } problem)
             return new SyncResult(SyncStatus.Failed, Error: problem) { ServerProblem = problem };
+        var config = settings();
 
         var (result, serverAccount) = await FetchCharactersAsync(config);
         if (result.Status != SyncStatus.Failed)
@@ -48,6 +48,7 @@ sealed class CharacterSync(Func<Settings> settings, Action<string>? resendLog = 
             var account = await SyncPoeAccountAsync(config, serverAccount);
             if (account.Fill is { } fill)
             {
+                config = settings();
                 config.PoeAccount = fill;   // set by the admin: shown in the settings too
                 config.Save();
             }

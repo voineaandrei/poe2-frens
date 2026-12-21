@@ -78,9 +78,10 @@ sealed class ItemFeed(Func<Settings> settings, Func<bool> inGame, Action<JsonObj
 
                 if (connection is null && wanted.Item1.Length > 0 && DateTime.UtcNow >= retryAt)
                 {
-                    var next = Build(wanted.Item1, wanted.Item2);
+                    HubConnection? next = null;
                     try
                     {
+                        next = Build(wanted.Item1, wanted.Item2);   // throws for an address that isn't one: said, and tried again
                         await next.StartAsync(stop);
                         connection = next;
                         target = wanted;
@@ -92,7 +93,7 @@ sealed class ItemFeed(Func<Settings> settings, Func<bool> inGame, Action<JsonObj
                     }
                     catch (Exception ex) when (!stop.IsCancellationRequested)
                     {
-                        await next.DisposeAsync();
+                        if (next is not null) await next.DisposeAsync();
                         if (ex.Message != problem) Log.Warn($"Item feed: {ex.Message}. Trying again in a while.");
                         problem = ex.Message;
                         retryAt = DateTime.UtcNow + ServerApi.Backoff(++failures, FirstRetry, MaxRetry);

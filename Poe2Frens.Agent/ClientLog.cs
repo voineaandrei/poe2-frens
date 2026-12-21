@@ -43,6 +43,8 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
     string? _missing;       // a ClientLogPath that isn't there, logged once
     string? _sendProblem;   // the last problem logged, so a server that stays down isn't logged every 30 s
     int _failures;          // sends in a row the server didn't take, for the wait before the next one
+    DateTime _nextSendUtc;  // after a failure: until then the log is read on (the zone, the game's start), nothing is sent
+    const int OutboxLimit = 20_000;   // a long history with the server away: no more is read into memory until it's back
 
     enum Sent { Yes, RetrySoon, RetryLater }
 
@@ -98,20 +100,18 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                 wasEnabled = true;
 
                 // Whatever the server doesn't have yet goes first.
-                if (outbox.Count > 0)
+                if (outbox.Count > 0 && DateTime.UtcNow >= _nextSendUtc)
                 {
                     var sent = await SendAsync(s, outbox, stop);
-                    if (sent != Sent.Yes)
+                    if (sent == Sent.Yes)
                     {
-                        _failures++;
-                        await Task.Delay(sent == Sent.RetryLater ? RetryLater : ServerApi.Backoff(_failures, RetrySoon, RetrySoonMax), stop);
-                        continue;
+                        _failures = 0;
+                        outbox.Clear();
+                        state.Offset = readUpTo;
+                        state.Parser = parser.State.Clone();
+                        SaveState(state);
                     }
-                    _failures = 0;
-                    outbox.Clear();
-                    state.Offset = readUpTo;
-                    state.Parser = parser.State.Clone();
-                    SaveState(state);
+                    else _nextSendUtc = DateTime.UtcNow + (sent == Sent.RetryLater ? RetryLater : ServerApi.Backoff(++_failures, RetrySoon, RetrySoonMax));
                 }
 
                 var path = FindPath(s);
@@ -133,7 +133,8 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                 }
                 state.FirstLine = head;
 
-                if (file.Length > readUpTo)
+                var full = outbox.Count >= OutboxLimit;
+                if (file.Length > readUpTo && !full)
                 {
                     var (lines, end) = ReadLines(file, readUpTo);
                     moreToRead = end < file.Length && end > readUpTo;
@@ -148,7 +149,7 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                     _place = GamePlace.Of(parser.State);
                     if (started) GameStarted?.Invoke();
                 }
-                if (!moreToRead)
+                if (!moreToRead && !full)
                 {
                     outbox.AddRange(parser.FlushQuiet(DateTime.UtcNow));
                     outbox.AddRange(parser.ReleaseKnown(CharacterSync.KnownNames, CharacterSync.NamesVersion, DateTime.UtcNow));
@@ -161,7 +162,7 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                     SaveState(state);
                 }
                 // Sent at the next turn, straight away.
-                if (outbox.Count > 0) continue;
+                if (outbox.Count > 0 && DateTime.UtcNow >= _nextSendUtc) continue;
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -198,7 +199,15 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
         for (var i = 0; i < events.Count; i += BatchSize)
         {
             var batch = events.GetRange(i, Math.Min(BatchSize, events.Count - i));
-            var reply = await ServerApi.PostJsonAsync(s, "/api/log-events", new { events = batch }, ServerApi.Default, stop);
+            var (reply, refused) = await SendSplitAsync(batch, async part =>
+            {
+                var answer = await ServerApi.PostJsonAsync(s, "/api/log-events", new { events = part }, ServerApi.Default, stop);
+                foreach (var name in answer.Ok ? answer.Body?["unknownCharacters"] as JsonArray ?? [] : [])
+                    if (name is JsonValue v && v.TryGetValue<string>(out var n)) unknown.Add(n);
+                return answer;
+            });
+            foreach (var (e, why) in refused)
+                Log.Warn($"Game log: the server refuses one event ({e.Type} \"{e.Value}\" at {e.At}: {why}); it's left out.");
             switch (reply.Outcome)
             {
                 case ServerOutcome.Rejected when reply.Status == 404:
@@ -213,8 +222,6 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
                     Problem($"the server didn't take the events ({reply.Error}); trying again soon, nothing is lost");
                     return Sent.RetrySoon;
             }
-            foreach (var name in reply.Body?["unknownCharacters"] as JsonArray ?? [])
-                if (name is JsonValue v && v.TryGetValue<string>(out var n)) unknown.Add(n);
             var last = batch[^1].At;
             if (string.CompareOrdinal(last, newest) > 0) newest = last;
         }
@@ -229,6 +236,36 @@ sealed class ClientLog(Func<Settings> settings, Action<IReadOnlyList<string>> un
         if (unknown.Count > 0 && DateTimeOffset.TryParse(newest, out var at) && DateTimeOffset.UtcNow - at < TimeSpan.FromMinutes(10))
             unknownCharacters([.. unknown]);
         return Sent.Yes;
+    }
+
+    const int MaxRefused = 10;
+
+    /// <summary>
+    /// Sends a batch; when the server refuses it as wrong (400), finds the events it doesn't take, by halves, so one of them
+    /// doesn't hold back all the others for good. Those are left out only when the server took others of the same batch:
+    /// a server that refuses everything has another problem, and then nothing is lost. The reply says how the batch went.
+    /// </summary>
+    internal static async Task<(ServerReply Reply, List<(LogEvent Event, string? Why)> Refused)> SendSplitAsync(
+        List<LogEvent> batch, Func<List<LogEvent>, Task<ServerReply>> post)
+    {
+        var refused = new List<(LogEvent, string?)>();
+        var parts = new Stack<List<LogEvent>>([batch]);
+        ServerReply? taken = null, last = null;
+        while (parts.TryPop(out var part))
+        {
+            last = await post(part);
+            if (last.Ok) { taken = last; continue; }
+            if (last.Status != 400) return (last, []);   // away, or not about the events: all of it again later
+            if (part.Count > 1)
+            {
+                parts.Push(part[(part.Count / 2)..]);
+                parts.Push(part[..(part.Count / 2)]);
+                continue;
+            }
+            refused.Add((part[0], last.Error));
+            if (refused.Count >= MaxRefused) return (last, []);
+        }
+        return taken is null ? (last!, []) : (taken, refused);
     }
 
     /// <summary>Logs a sending problem once, not at every retry.</summary>

@@ -22,7 +22,8 @@ A Windows tray app that keeps your Path of Exile 2 characters up to date on your
 
 That's it. The agent finds the server through Tailscale by itself, and the server recognizes you by your Tailscale account.
 It starts with Windows (you can turn that off from the tray menu). Double-click the tray icon to open the site; tray
-menu → Settings → "Open config.json" for all the other settings.
+menu → Settings → "Open config.json" for all the other settings. If a typo makes the file unreadable, the agent keeps
+your version as `config.unread.json` next to it.
 
 In game: Ctrl+Shift+S shares the item under the mouse with the friends online, F9 opens the item share settings, and
 F10 shows the last items your friends shared, to see one again after it went from the screen (F10 again closes them).

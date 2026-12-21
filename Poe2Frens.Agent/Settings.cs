@@ -147,7 +147,8 @@ sealed class Settings
             }
             catch (Exception ex)
             {
-                Log.Error("invalid config.json, using defaults", ex);
+                Log.Error($"config.json can't be read, using defaults; before the agent writes a new one, this one is kept as {Path.GetFileName(AppPaths.ConfigUnreadFile)}", ex);
+                lock (WriteGate) _unread = true;
                 return new Settings();
             }
         }
@@ -167,12 +168,26 @@ sealed class Settings
 
     static readonly object WriteGate = new();
     static string? _lastWritten;   // what this agent wrote last: the file watcher ignores its own saves
+    static bool _unread;           // config.json holds something this agent couldn't read (a typo): not ours to lose
 
     public void Save()
     {
         var text = ToCommentedJson();
         lock (WriteGate)
         {
+            if (_unread)
+            {
+                try
+                {
+                    if (File.Exists(AppPaths.ConfigFile)) File.Copy(AppPaths.ConfigFile, AppPaths.ConfigUnreadFile, overwrite: true);
+                    _unread = false;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warn($"config.json isn't saved: it can't be read, and can't be copied first ({ex.Message}).");
+                    return;
+                }
+            }
             // Atomic: a crash mid-save never leaves half a config.json (the file watcher sees the rename and ignores it,
             // since the text is ours).
             AtomicFile.WriteAllText(AppPaths.ConfigFile, text);
@@ -195,11 +210,12 @@ sealed class Settings
             var settings = JsonSerializer.Deserialize<Settings>(text, ReadOptions);
             if (settings is null) return null;
             settings.ServerUrl = NormalizeServerUrl(settings.ServerUrl);
-            lock (WriteGate) _lastWritten = text;
+            lock (WriteGate) (_lastWritten, _unread) = (text, false);
             return settings;
         }
         catch (JsonException ex)
         {
+            lock (WriteGate) _unread = true;
             Log.Warn($"config.json was changed but isn't valid JSON, so the previous settings stay: {ex.Message}");
             return null;
         }

@@ -16,6 +16,8 @@ this one, in `../server`.
 ## When the agent acts (no fixed tick)
 
 - config.json is read once at startup and kept in memory; `FileWatcher` reloads it when the file is edited by hand.
+  One it can't read (a typo) is copied to `config.unread.json` before the agent writes its own. Code that waits for the
+  server asks for the settings again after it (`Func<Settings>`), so it never saves over an edit made meanwhile.
 - `FrontWatcher`: whether the game is in front, from Windows' event, only while it runs. `ItemOverlay.SetBounties` then
   shows the open bounties (the page gets `bounties: true` with the settings) and keeps the page open meanwhile.
 - `GameMonitor`: the game's start comes from Client.txt (`***** LOG FILE OPENING *****`), its end from Windows (the
@@ -23,6 +25,8 @@ this one, in `../server`.
 - `TrayApp` has one alarm (one-shot timer) per job: the periodic sync with the server, the update check (6 h), the
   drops upload (3 s after a drop). Don't add a polling loop for these.
 - Client.txt itself is still read every 2 s: the game keeps it open, and Windows doesn't reliably report its appends.
+  Also while the server is away (the zone and the game's start are needed at once); only sending waits. An event the
+  server refuses (400) is left out alone, found by halving the batch (`ClientLog.SendSplitAsync`).
 - `DropFilter` rebuilds the copy of the item filter (`(Frens)_<name>.filter`) when the game's settings or the filter
   change (`FileWatcher` on the game's Documents folder), when the server says the counted items changed (`drop-items`
   on the item connection), after each (re)connection and each sync, and when its setting changes. It writes files only when their content changes. A filter is a copy because of its

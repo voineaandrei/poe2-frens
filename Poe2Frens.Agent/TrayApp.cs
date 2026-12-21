@@ -99,7 +99,7 @@ sealed class TrayApp : ApplicationContext
         // The settings (on screen, over the game) hold the rest: what to show, for how long, where and how big.
         _overlay = new ItemOverlay(() => _settings, ChangeSettings, _keys);
         _overlay.LayoutDone += () => ToggleSettings(open: true);   // back to the settings the layout was opened from
-        _feed = new ItemFeed(() => _settings, () => _game.Running, OnSharedEvent, OnServerMessage, OnFeedConnected);
+        _feed = new ItemFeed(() => _settings, () => _game!.Running, OnSharedEvent, OnServerMessage, OnFeedConnected);
         _gameLog = new ClientLog(() => _settings, names => _ui.Post(_ => OnUnknownCharacters(names), null),
             path => _ui.Post(_ => ChangeSettings(s => s.ClientLogPath = path), null));
         _panelItem = new ToolStripMenuItem("Settings...", null, (_, _) => ToggleSettings(open: true));
@@ -274,7 +274,7 @@ sealed class TrayApp : ApplicationContext
 
     bool ShowSetup()
     {
-        using var form = new SetupForm(_settings);
+        using var form = new SetupForm(() => _settings);
         var ok = form.ShowDialog() == DialogResult.OK;
         return ok;
     }
@@ -623,7 +623,9 @@ sealed class TrayApp : ApplicationContext
     {
         if (DateTime.UtcNow - _lastNewCharacterSyncUtc < TimeSpan.FromMinutes(10)) return;
         _lastNewCharacterSyncUtc = DateTime.UtcNow;
-        await SyncAsync($"new character in the game log ({string.Join(", ", names)})");
+        var ran = await SyncAsync($"new character in the game log ({string.Join(", ", names)})");
+        // Busy, or no server: it didn't ask, so the next events may in a minute.
+        if (!ran || _serverProblem is not null) _lastNewCharacterSyncUtc = DateTime.UtcNow - TimeSpan.FromMinutes(9);
     }
 
     /// <summary>The share key: copies the item under the mouse (the game's Ctrl+Alt+C) and sends it.</summary>

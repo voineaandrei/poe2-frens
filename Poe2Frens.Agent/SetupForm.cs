@@ -11,7 +11,8 @@ namespace Poe2Frens.Agent;
 /// </summary>
 sealed class SetupForm : Form
 {
-    readonly Settings _settings;
+    readonly Func<Settings> _current;
+    Settings _settings => _current();   // the ones in use: config.json may be edited while the window is open
     readonly TextBox _account = new() { Width = 340, PlaceholderText = "Name#1234" };
     readonly Label _status = new() { AutoSize = true, MaximumSize = new Size(340, 0) };
     readonly Button _save = new() { Text = "Save", AutoSize = true };
@@ -20,9 +21,10 @@ sealed class SetupForm : Form
     string? _saveAnyway;   // the account the friend chose to save although poe.ninja doesn't know it
     bool _saved;           // saved, with the characters found on screen: the button only closes
 
-    public SetupForm(Settings settings)
+    public SetupForm(Func<Settings> current)
     {
-        _settings = settings;
+        _current = current;
+        var settings = current();
         Text = "PoE2 Frens — PoE account";
         Icon = AppIcon.Value;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -106,7 +108,7 @@ sealed class SetupForm : Form
         try
         {
             // The account goes into the settings only once it's accepted: EnsureAsync may save them (a server found).
-            if (await ServerLink.EnsureAsync(_settings) is { } problem)
+            if (await ServerLink.EnsureAsync(_current) is { } problem)
             {
                 Say(problem, Color.Firebrick);
                 return;
