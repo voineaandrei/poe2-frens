@@ -13,7 +13,7 @@ sealed class TrayApp : ApplicationContext
 {
     readonly NotifyIcon _tray;
     readonly ToolStripMenuItem _statusItem;
-    readonly ToolStripMenuItem _dropItem, _watchItem, _watchInstallItem, _watchRemoveItem;
+    readonly ToolStripMenuItem _dropItem, _watchItem, _watchStartItem, _watchInstallItem, _watchRemoveItem;
     readonly DropFilter _dropFilter;
     readonly DropWatch _dropWatch = new();
     readonly DropQueue _dropQueue = new();   // drops.json: the drops the server doesn't have yet
@@ -79,9 +79,10 @@ sealed class TrayApp : ApplicationContext
         // The drop watcher service tells the agent when the game opens one of the copy's sound files: a drop.
         _watchItem = new ToolStripMenuItem("Drop watcher: ...") { Enabled = false };
         _watchInstallItem = new ToolStripMenuItem("Install the drop watcher (asks for admin)...", null, async (_, _) => await RunWatcherAsync("install"));
+        _watchStartItem = new ToolStripMenuItem("Start the drop watcher (asks for admin)...", null, async (_, _) => await RunWatcherAsync("start"));
         _watchRemoveItem = new ToolStripMenuItem("Uninstall the drop watcher (asks for admin)...", null, async (_, _) => await RunWatcherAsync("uninstall"));
         var dropsMenu = new ToolStripMenuItem("Drops");
-        dropsMenu.DropDownItems.AddRange([_dropItem, _watchItem, new ToolStripSeparator(), _watchInstallItem, _watchRemoveItem]);
+        dropsMenu.DropDownItems.AddRange([_dropItem, _watchItem, new ToolStripSeparator(), _watchStartItem, _watchInstallItem, _watchRemoveItem]);
         dropsMenu.DropDownOpening += (_, _) => UpdateWatchMenu();   // Windows doesn't tell the agent when the service stops or starts
         _dropWatch.StateChanged += UpdateWatchMenu;
         _dropWatch.GameOpened += OnDrop;
@@ -531,7 +532,8 @@ sealed class TrayApp : ApplicationContext
         var installed = DropWatch.Installed;
         var bundled = DropWatch.Bundled;
         var outdated = _dropWatch.ServiceVersion is { } running && bundled is not null && bundled > running;
-        _watchItem.Text = Truncate(DropWatch.StateText(installed, _dropWatch.Connected, !_dropWatch.Connected && DropWatch.Stopped,
+        var stopped = installed && !_dropWatch.Connected && DropWatch.Stopped;
+        _watchItem.Text = Truncate(DropWatch.StateText(installed, _dropWatch.Connected, stopped,
             _dropWatch.ServiceError, _dropWatch.ServiceVersion, _dropsSeen), 120);
         if (_dropQueue.Count > 0) _watchItem.Text += $", {_dropQueue.Count} waiting to be sent";
         _watchInstallItem.Text = outdated
@@ -539,6 +541,8 @@ sealed class TrayApp : ApplicationContext
             : installed ? "Reinstall the drop watcher (asks for admin)..." : "Install the drop watcher (asks for admin)...";
         _watchInstallItem.Enabled = bundled is not null && !_watcherBusy;
         _watchRemoveItem.Enabled = !_watcherBusy;
+        _watchStartItem.Visible = stopped;
+        _watchStartItem.Enabled = bundled is not null && !_watcherBusy;
         _watchRemoveItem.Visible = installed;
         if (outdated && _announcedWatcher != bundled)
         {
@@ -548,9 +552,9 @@ sealed class TrayApp : ApplicationContext
     }
 
     Version? _announcedWatcher;
-    bool _watcherBusy;   // an install or uninstall runs: not a second one at the same time
+    bool _watcherBusy;   // an install, start or uninstall runs: not a second one at the same time
 
-    /// <summary>Installs, updates or removes the service: the user approves the admin prompt.</summary>
+    /// <summary>Installs, updates, starts or removes the service: the user approves the admin prompt.</summary>
     async Task RunWatcherAsync(string verb)
     {
         if (_watcherBusy) return;
@@ -563,7 +567,12 @@ sealed class TrayApp : ApplicationContext
         if (problem is null) Log.Info($"Drop watcher: {verb} done.");
         else Log.Warn($"Drop watcher: {verb} failed: {problem}");
         _tray.ShowBalloonTip(5000, "PoE2 Frens", problem is null
-                ? verb == "install" ? "The drop watcher is installed: drops are counted." : "The drop watcher is removed."
+                ? verb switch
+                {
+                    "install" => "The drop watcher is installed: drops are counted.",
+                    "start" => "The drop watcher runs again: drops are counted.",
+                    _ => "The drop watcher is removed.",
+                }
                 : $"The drop watcher's {verb} failed: {problem}",
             problem is null ? ToolTipIcon.Info : ToolTipIcon.Warning);
         _dropWatch.Start();

@@ -29,7 +29,7 @@ sealed class DropWatch : IDisposable
         }
     }
 
-    /// <summary>The service is installed but doesn't run: only an admin can start it (a reinstall does, or a restart of the PC).</summary>
+    /// <summary>The service is installed but doesn't run: only an admin can start it (the menu asks; a restart of the PC does it too).</summary>
     public static bool Stopped
     {
         get
@@ -47,7 +47,7 @@ sealed class DropWatch : IDisposable
     public static string StateText(bool installed, bool connected, bool stopped, string? error, Version? version, int drops) =>
         !installed ? "Drop watcher: not installed, so drops aren't counted"
         : connected ? error is not null ? $"Drop watcher: {error}" : $"Drop watcher: on (v{version?.ToString(3)}), {drops} drop{(drops == 1 ? "" : "s")} seen"
-        : stopped ? "Drop watcher: stopped, so drops aren't counted. Reinstall it"
+        : stopped ? "Drop watcher: stopped, so drops aren't counted"
         : "Drop watcher: installed, but not answering";
 
     /// <summary>The version of the service shipped with the agent, or null without it (a dev build).</summary>
@@ -141,7 +141,7 @@ sealed class DropWatch : IDisposable
     }, null);
 
     /// <summary>
-    /// Runs the shipped service exe with <paramref name="verb"/> (install or uninstall) as administrator: Windows asks
+    /// Runs the shipped service exe with <paramref name="verb"/> (install, start or uninstall) as administrator: Windows asks
     /// the user. Returns null when done, else why not (also when the user said no).
     /// </summary>
     public static async Task<string?> RunAsAdminAsync(string verb)

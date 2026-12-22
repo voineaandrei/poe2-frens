@@ -29,6 +29,21 @@ static class Installer
         }
     }
 
+    /// <summary>Only starts the installed service: nothing is copied or set up again.</summary>
+    public static int Start(string? resultFile)
+    {
+        if (!IsAdmin()) return Fail(resultFile, "needs admin rights.");
+        try
+        {
+            new WindowsService(InstalledExe).Start();
+            return Done(resultFile, $"{WatcherProtocol.DisplayName} running.");
+        }
+        catch (Exception ex)
+        {
+            return Fail(resultFile, $"{ServiceSwap.Why(ex)} Reinstall it from the menu.");   // e.g. disabled, or its exe is gone
+        }
+    }
+
     public static int Uninstall(string? resultFile)
     {
         if (!IsAdmin()) return Fail(resultFile, "needs admin rights.");

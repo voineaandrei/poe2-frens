@@ -37,7 +37,7 @@ this one, in `../server`.
 - Drops come only from the drop watcher service (`Poe2Frens.DropWatcher`, ETW, see README "Drops"); no polling of the
   sound files. `DropWatch` reads its pipe and reconnects with `ServerApi.Backoff`; the service only talks (one JSON
   line per message, `WatcherProtocol.cs`, compiled into both). It never updates itself: the user approves each
-  install or update (admin prompt). In a dev build, publish it next to `bin\Debug` (the `dotnet publish` line for it
+  install, update or start (admin prompt). In a dev build, publish it next to `bin\Debug` (the `dotnet publish` line for it
   in `publish.ps1`, with `-o` the agent's output folder), or the menu has nothing to install.
 - `ServiceSwap` installs the service's exe: a failed step puts the previous exe back and starts it again. The installer
   is the exe in the zip, not the installed one, so a change only to the install needs no new drop watcher version (a

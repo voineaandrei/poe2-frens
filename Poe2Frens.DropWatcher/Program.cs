@@ -17,6 +17,7 @@ using Poe2Frens.DropWatcher;
 //
 // Usage:
 //   install [result file]     copy this exe to Program Files and install or update the service (admin)
+//   start [result file]       start the installed service, as it is (admin)
 //   uninstall [result file]   stop and remove the service and its folder (admin)
 //   (the result file gets how it went: the agent starts this elevated and can't read the console)
 //   console     listen and print, for testing (admin)
@@ -29,6 +30,8 @@ switch (args.FirstOrDefault())
         return 0;
     case "install":
         return Installer.Install(args.ElementAtOrDefault(1));
+    case "start":
+        return Installer.Start(args.ElementAtOrDefault(1));
     case "uninstall":
         return Installer.Uninstall(args.ElementAtOrDefault(1));
     case "console":
@@ -40,7 +43,7 @@ switch (args.FirstOrDefault())
         }
         return 0;
     default:
-        Console.WriteLine($"{WatcherProtocol.DisplayName} v{Installer.Version}. Usage: install | uninstall | console");
+        Console.WriteLine($"{WatcherProtocol.DisplayName} v{Installer.Version}. Usage: install | start | uninstall | console");
         return 2;
 }
 

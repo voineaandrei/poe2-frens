@@ -36,7 +36,7 @@ public sealed class DropWatchTests
 
     [Theory]
     [InlineData(false, false, false, null, "Drop watcher: not installed, so drops aren't counted")]
-    [InlineData(true, false, true, null, "Drop watcher: stopped, so drops aren't counted. Reinstall it")]
+    [InlineData(true, false, true, null, "Drop watcher: stopped, so drops aren't counted")]
     [InlineData(true, false, false, null, "Drop watcher: installed, but not answering")]
     [InlineData(true, false, false, "an old error", "Drop watcher: installed, but not answering")]
     [InlineData(true, true, false, "can't listen", "Drop watcher: can't listen")]

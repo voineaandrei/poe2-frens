@@ -80,7 +80,8 @@ The group counts some drops (now Divine Orb and Orb of Alchemy; the server's adm
   - It never touches the game, and the game never waits for it. It doesn't connect to anything: the agent reads from it.
   - It doesn't update itself: when the agent brings a newer one, the menu offers the update (another admin prompt).
   - If an install or an update fails, the previous one is put back and started again, and the notification says why. The
-    menu says "stopped" when the service doesn't run: reinstall it from there, or restart the PC.
+    menu says "stopped" when the service doesn't run, and offers to start it (admin prompt); a restart of the PC does
+    it too. If it doesn't start, reinstall it from the same menu.
   - Remove it from the same menu ("Uninstall the drop watcher").
 
 A drop counts whether it falls from a monster or you drop it from your inventory: both play the sound.
