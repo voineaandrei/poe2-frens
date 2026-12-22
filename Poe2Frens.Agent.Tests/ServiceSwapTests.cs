@@ -154,6 +154,20 @@ public sealed class ServiceSwapTests : IDisposable
         AssertOnlyTheExeIsLeft();
     }
 
+    /// <summary>A real encrypted file would need an encryption key in the user's account; what else File.Copy brings
+    /// along (other attributes, the "downloaded" mark) shows the same.</summary>
+    [Fact]
+    public void Only_the_exes_content_is_installed()
+    {
+        var service = Before("old");
+        File.WriteAllText(New + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3");
+        File.SetAttributes(New, FileAttributes.Hidden);
+        ServiceSwap.Install(New, Installed, service, NoWait);
+        Assert.Equal("new", service.Running);
+        Assert.False(File.GetAttributes(Installed).HasFlag(FileAttributes.Hidden));
+        Assert.False(File.Exists(Installed + ":Zone.Identifier"));
+    }
+
     [Fact]
     public void Installing_from_its_own_place_keeps_the_exe()
     {

@@ -35,7 +35,7 @@ static class ServiceSwap
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(installed)!);
-            if (newFile) Retry(() => File.Copy(self, fresh, overwrite: true), patience);
+            if (newFile) Retry(() => CopyContent(self, fresh), patience);
             if (existed) service.Stop();
             if (newFile)
             {
@@ -72,6 +72,17 @@ static class ServiceSwap
             TryDelete(fresh);
             if (File.Exists(installed)) TryDelete(previous);   // otherwise it's the only copy left
         }
+    }
+
+    /// <summary>Only the bytes. File.Copy also brings Windows' encryption (EFS) from the agent's folder: the service's
+    /// account can't read such a file, and Windows refuses to start it ("Access is denied").</summary>
+    static void CopyContent(string from, string to)
+    {
+        File.Delete(to);   // one left by a failed install would keep its attributes
+        using (var source = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var target = new FileStream(to, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            source.CopyTo(target);
+        if (File.GetAttributes(to).HasFlag(FileAttributes.Encrypted)) File.Decrypt(to);   // the folder itself is encrypted
     }
 
     /// <summary>"Cannot start service X on computer '.'." says nothing; the exception inside it says why.</summary>
