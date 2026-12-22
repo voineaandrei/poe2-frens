@@ -82,6 +82,7 @@ sealed class TrayApp : ApplicationContext
         _watchRemoveItem = new ToolStripMenuItem("Uninstall the drop watcher (asks for admin)...", null, async (_, _) => await RunWatcherAsync("uninstall"));
         var dropsMenu = new ToolStripMenuItem("Drops");
         dropsMenu.DropDownItems.AddRange([_dropItem, _watchItem, new ToolStripSeparator(), _watchInstallItem, _watchRemoveItem]);
+        dropsMenu.DropDownOpening += (_, _) => UpdateWatchMenu();   // Windows doesn't tell the agent when the service stops or starts
         _dropWatch.StateChanged += UpdateWatchMenu;
         _dropWatch.GameOpened += OnDrop;
         UpdateWatchMenu();
@@ -530,15 +531,14 @@ sealed class TrayApp : ApplicationContext
         var installed = DropWatch.Installed;
         var bundled = DropWatch.Bundled;
         var outdated = _dropWatch.ServiceVersion is { } running && bundled is not null && bundled > running;
-        _watchItem.Text = !installed ? "Drop watcher: not installed, so drops aren't counted"
-            : !_dropWatch.Connected ? "Drop watcher: installed, but not answering"
-            : _dropWatch.ServiceError is { } error ? Truncate($"Drop watcher: {error}", 120)
-            : $"Drop watcher: on (v{_dropWatch.ServiceVersion?.ToString(3)}), {_dropsSeen} drop{(_dropsSeen == 1 ? "" : "s")} seen";
+        _watchItem.Text = Truncate(DropWatch.StateText(installed, _dropWatch.Connected, !_dropWatch.Connected && DropWatch.Stopped,
+            _dropWatch.ServiceError, _dropWatch.ServiceVersion, _dropsSeen), 120);
         if (_dropQueue.Count > 0) _watchItem.Text += $", {_dropQueue.Count} waiting to be sent";
         _watchInstallItem.Text = outdated
             ? $"Update the drop watcher to v{bundled!.ToString(3)} (asks for admin)..."
             : installed ? "Reinstall the drop watcher (asks for admin)..." : "Install the drop watcher (asks for admin)...";
-        _watchInstallItem.Enabled = bundled is not null;
+        _watchInstallItem.Enabled = bundled is not null && !_watcherBusy;
+        _watchRemoveItem.Enabled = !_watcherBusy;
         _watchRemoveItem.Visible = installed;
         if (outdated && _announcedWatcher != bundled)
         {
@@ -548,14 +548,18 @@ sealed class TrayApp : ApplicationContext
     }
 
     Version? _announcedWatcher;
+    bool _watcherBusy;   // an install or uninstall runs: not a second one at the same time
 
     /// <summary>Installs, updates or removes the service: the user approves the admin prompt.</summary>
     async Task RunWatcherAsync(string verb)
     {
-        _watchInstallItem.Enabled = _watchRemoveItem.Enabled = false;
+        if (_watcherBusy) return;
+        _watcherBusy = true;
+        UpdateWatchMenu();
         Log.Info($"Drop watcher: {verb} (asking for admin).");
-        var problem = await DropWatch.RunAsAdminAsync(verb);
-        _watchInstallItem.Enabled = _watchRemoveItem.Enabled = true;
+        string? problem;
+        try { problem = await DropWatch.RunAsAdminAsync(verb); }
+        finally { _watcherBusy = false; }
         if (problem is null) Log.Info($"Drop watcher: {verb} done.");
         else Log.Warn($"Drop watcher: {verb} failed: {problem}");
         _tray.ShowBalloonTip(5000, "PoE2 Frens", problem is null

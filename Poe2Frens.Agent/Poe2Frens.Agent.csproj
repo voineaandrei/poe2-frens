@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Poe2Frens</AssemblyName>
     <RootNamespace>Poe2Frens.Agent</RootNamespace>
-    <Version>0.7.5</Version>
+    <Version>0.7.6</Version>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <!-- The WebView2 package also brings the WPF variant, which we don't use. -->
     <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
@@ -17,6 +17,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+    <!-- Whether the drop watcher's service runs. -->
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.*" />
   </ItemGroup>
 
   <ItemGroup>

@@ -21,6 +21,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The order of an install's steps, without Windows' services. -->
+    <Compile Include="..\Poe2Frens.DropWatcher\ServiceSwap.cs" Link="ServiceSwap.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

@@ -1,7 +1,5 @@
-using System.Diagnostics;
 using System.Reflection;
 using System.Security.Principal;
-using System.ServiceProcess;
 
 namespace Poe2Frens.DropWatcher;
 
@@ -22,32 +20,12 @@ static class Installer
         if (!IsAdmin()) return Fail(resultFile, "needs admin rights.");
         try
         {
-            var existing = Find();
-            if (existing is not null) Stop(existing);
-
-            Directory.CreateDirectory(Folder);
-            var self = Environment.ProcessPath!;
-            if (!Path.GetFullPath(self).Equals(Path.GetFullPath(InstalledExe), StringComparison.OrdinalIgnoreCase))
-                Retry(() => File.Copy(self, InstalledExe, overwrite: true));
-
-            var binPath = $"\"{InstalledExe}\" service";
-            if (existing is null)
-                Sc("create", WatcherProtocol.ServiceName, "binPath=", binPath, "start=", "auto", "obj=", @"NT AUTHORITY\LocalService",
-                    "password=", "", "DisplayName=", WatcherProtocol.DisplayName);
-            else
-                Sc("config", WatcherProtocol.ServiceName, "binPath=", binPath, "start=", "auto", "obj=", @"NT AUTHORITY\LocalService", "password=", "");
-            Sc("description", WatcherProtocol.ServiceName,
-                "Tells the PoE2 Frens agent when Path of Exile 2 plays one of its filter's sound files (a drop the group counts). Reads nothing else.");
-            Sc("failure", WatcherProtocol.ServiceName, "reset=", "86400", "actions=", "restart/60000/restart/60000//");
-
-            using var service = Find()!;
-            service.Start();
-            service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
+            ServiceSwap.Install(Environment.ProcessPath!, InstalledExe, new WindowsService(InstalledExe));
             return Done(resultFile, $"{WatcherProtocol.DisplayName} v{Version} installed and running.");
         }
         catch (Exception ex)
         {
-            return Fail(resultFile, ex.Message);
+            return Fail(resultFile, ServiceSwap.Why(ex));
         }
     }
 
@@ -56,54 +34,18 @@ static class Installer
         if (!IsAdmin()) return Fail(resultFile, "needs admin rights.");
         try
         {
-            if (Find() is { } existing)
+            var service = new WindowsService(InstalledExe);
+            if (service.Exists)
             {
-                Stop(existing);
-                existing.Dispose();
-                Sc("delete", WatcherProtocol.ServiceName);
+                service.Stop();
+                service.Delete();
             }
-            if (Directory.Exists(Folder)) Retry(() => Directory.Delete(Folder, recursive: true));
+            if (Directory.Exists(Folder)) ServiceSwap.Retry(() => Directory.Delete(Folder, recursive: true));
             return Done(resultFile, $"{WatcherProtocol.DisplayName} removed.");
         }
         catch (Exception ex)
         {
-            return Fail(resultFile, ex.Message);
-        }
-    }
-
-    static ServiceController? Find() =>
-        ServiceController.GetServices().FirstOrDefault(s => s.ServiceName.Equals(WatcherProtocol.ServiceName, StringComparison.OrdinalIgnoreCase));
-
-    static void Stop(ServiceController service)
-    {
-        service.Refresh();
-        if (service.Status == ServiceControllerStatus.Stopped) return;
-        service.Stop();
-        service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
-    }
-
-    static void Sc(params string[] args)
-    {
-        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"))
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        foreach (var arg in args) start.ArgumentList.Add(arg);
-        using var sc = Process.Start(start)!;
-        var output = sc.StandardOutput.ReadToEnd() + sc.StandardError.ReadToEnd();
-        sc.WaitForExit();
-        if (sc.ExitCode != 0) throw new InvalidOperationException($"sc {args[0]} failed ({sc.ExitCode}): {output.Trim()}");
-    }
-
-    /// <summary>A file the stopped service just let go of can stay locked for a moment.</summary>
-    static void Retry(Action action)
-    {
-        for (var i = 0; ; i++)
-        {
-            try { action(); return; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && i < 10) { Thread.Sleep(500); }
+            return Fail(resultFile, ServiceSwap.Why(ex));
         }
     }
 

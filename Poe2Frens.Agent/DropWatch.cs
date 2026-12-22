@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.ServiceProcess;
 using System.Text;
 using Microsoft.Win32;
 
@@ -28,6 +29,27 @@ sealed class DropWatch : IDisposable
         }
     }
 
+    /// <summary>The service is installed but doesn't run: only an admin can start it (a reinstall does, or a restart of the PC).</summary>
+    public static bool Stopped
+    {
+        get
+        {
+            try
+            {
+                using var service = new ServiceController(WatcherProtocol.ServiceName);
+                return service.Status is ServiceControllerStatus.Stopped or ServiceControllerStatus.StopPending;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { return false; }   // not installed, or Windows doesn't say
+        }
+    }
+
+    /// <summary>The drop watcher's line in the menu.</summary>
+    public static string StateText(bool installed, bool connected, bool stopped, string? error, Version? version, int drops) =>
+        !installed ? "Drop watcher: not installed, so drops aren't counted"
+        : connected ? error is not null ? $"Drop watcher: {error}" : $"Drop watcher: on (v{version?.ToString(3)}), {drops} drop{(drops == 1 ? "" : "s")} seen"
+        : stopped ? "Drop watcher: stopped, so drops aren't counted. Reinstall it"
+        : "Drop watcher: installed, but not answering";
+
     /// <summary>The version of the service shipped with the agent, or null without it (a dev build).</summary>
     public static Version? Bundled =>
         File.Exists(LocalExe) && Version.TryParse(FileVersionInfo.GetVersionInfo(LocalExe).FileVersion, out var v)
@@ -38,6 +60,7 @@ sealed class DropWatch : IDisposable
 
     readonly SynchronizationContext _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
     readonly CancellationTokenSource _stop = new();
+    readonly SemaphoreSlim _retryNow = new(0, 1);
     Task? _loop;
 
     /// <summary>The game opened one of our sound files (its name), at that time (UTC): a drop. On the UI thread.</summary>
@@ -50,10 +73,16 @@ sealed class DropWatch : IDisposable
     /// <summary>Why the service can't listen to file opens, while it can't.</summary>
     public string? ServiceError { get; private set; }
 
-    /// <summary>Connects (again) if it isn't: at startup and after an install. Does nothing while connected.</summary>
+    /// <summary>Connects (again) if it isn't: at startup and after an install, without the rest of a wait between two
+    /// tries. Does nothing while connected. On the UI thread.</summary>
     public void Start()
     {
-        if (_loop is { IsCompleted: false } || _stop.IsCancellationRequested) return;
+        if (_stop.IsCancellationRequested) return;
+        if (_loop is { IsCompleted: false })
+        {
+            if (!Connected && _retryNow.CurrentCount == 0) _retryNow.Release();
+            return;
+        }
         _loop = Task.Run(() => RunAsync(_stop.Token));
     }
 
@@ -74,12 +103,12 @@ sealed class DropWatch : IDisposable
                 Log.Info("Drop watcher: the service closed the connection.");
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
-            catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is System.TimeoutException or IOException or UnauthorizedAccessException)
             {
                 if (failures == 0) Log.Warn($"Drop watcher: can't reach the service ({ex.Message}).");
             }
             SetState(false, ServiceVersion, ServiceError);
-            try { await Task.Delay(ServerApi.Backoff(++failures, FirstRetry, MaxRetry), stop); }
+            try { await _retryNow.WaitAsync(ServerApi.Backoff(++failures, FirstRetry, MaxRetry), stop); }
             catch (OperationCanceledException) { return; }
         }
     }

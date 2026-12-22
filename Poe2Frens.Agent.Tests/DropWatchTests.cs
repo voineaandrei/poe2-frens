@@ -33,4 +33,14 @@ public sealed class DropWatchTests
     [InlineData("AlertSound_06.wav", false)]
     [InlineData("poe2frens.filter", false)]
     public void Only_our_sound_files_are_reported(string file, bool ours) => Assert.Equal(ours, WatcherProtocol.IsOurSoundFile(file));
+
+    [Theory]
+    [InlineData(false, false, false, null, "Drop watcher: not installed, so drops aren't counted")]
+    [InlineData(true, false, true, null, "Drop watcher: stopped, so drops aren't counted. Reinstall it")]
+    [InlineData(true, false, false, null, "Drop watcher: installed, but not answering")]
+    [InlineData(true, false, false, "an old error", "Drop watcher: installed, but not answering")]
+    [InlineData(true, true, false, "can't listen", "Drop watcher: can't listen")]
+    [InlineData(true, true, false, null, "Drop watcher: on (v0.1.1), 1 drop seen")]
+    public void The_menu_says_what_is_wrong(bool installed, bool connected, bool stopped, string? error, string text) =>
+        Assert.Equal(text, DropWatch.StateText(installed, connected, stopped, error, new Version(0, 1, 1), 1));
 }
