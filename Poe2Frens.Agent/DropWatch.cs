@@ -29,8 +29,8 @@ sealed class DropWatch : IDisposable
         }
     }
 
-    /// <summary>The service is installed but doesn't run: only an admin can start it (the menu asks; a restart of the PC does it too).</summary>
-    public static bool Stopped
+    /// <summary>Windows says the service is installed but doesn't run: only an admin can start it (a restart of the PC does it too).</summary>
+    static bool IsStopped
     {
         get
         {
@@ -51,12 +51,22 @@ sealed class DropWatch : IDisposable
         : "Drop watcher: installed, but not answering";
 
     /// <summary>The version of the service shipped with the agent, or null without it (a dev build).</summary>
-    public static Version? Bundled =>
-        File.Exists(LocalExe) && Version.TryParse(FileVersionInfo.GetVersionInfo(LocalExe).FileVersion, out var v)
+    public static Version? Bundled => VersionOf(LocalExe);
+
+    /// <summary>The version of the installed service, also while it's stopped and can't say it; null without it.</summary>
+    public static Version? InstalledVersion => Installed ? VersionOf(WatcherProtocol.InstalledExe) : null;
+
+    /// <summary>The agent brought a newer service than the installed one. False when either isn't known.</summary>
+    public static bool IsNewer(Version? bundled, Version? installed) => bundled is not null && installed is not null && bundled > installed;
+
+    static Version? VersionOf(string exe) =>
+        File.Exists(exe) && Version.TryParse(FileVersionInfo.GetVersionInfo(exe).FileVersion, out var v)
             ? new Version(v.Major, v.Minor, Math.Max(v.Build, 0))   // "0.1.0.0" → 0.1.0, as the service says it (0.1.0.0 > 0.1.0 otherwise)
             : null;
 
     static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(2), MaxRetry = TimeSpan.FromSeconds(60);
+    /// <summary>While the service is stopped: only its state is asked, so the warning goes soon after it runs again.</summary>
+    static readonly TimeSpan StoppedRetry = TimeSpan.FromSeconds(5);
 
     readonly SynchronizationContext _ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
     readonly CancellationTokenSource _stop = new();
@@ -65,10 +75,12 @@ sealed class DropWatch : IDisposable
 
     /// <summary>The game opened one of our sound files (its name), at that time (UTC): a drop. On the UI thread.</summary>
     public event Action<string, DateTime>? GameOpened;
-    /// <summary>Connected, the version or the error changed. On the UI thread.</summary>
+    /// <summary>Connected, stopped, the version or the error changed. On the UI thread.</summary>
     public event Action? StateChanged;
 
     public bool Connected { get; private set; }
+    /// <summary>The service is installed but doesn't run. Known at once when it stops, within seconds when it starts.</summary>
+    public bool Stopped { get; private set; }
     public Version? ServiceVersion { get; private set; }
     /// <summary>Why the service can't listen to file opens, while it can't.</summary>
     public string? ServiceError { get; private set; }
@@ -89,10 +101,23 @@ sealed class DropWatch : IDisposable
     async Task RunAsync(CancellationToken stop)
     {
         var failures = 0;
+        var stoppedLogged = false;
         while (!stop.IsCancellationRequested)
         {
             // Not installed: nothing to wait for. Start() is called again after an install.
             if (!Installed) { SetState(false, null, null); return; }
+            if (IsStopped)
+            {
+                // Nothing to connect to: wait for it to run.
+                if (!stoppedLogged) Log.Warn("Drop watcher: the service is stopped, so drops aren't counted.");
+                stoppedLogged = true;
+                failures = 0;
+                SetState(false, ServiceVersion, ServiceError, stopped: true);
+                try { await _retryNow.WaitAsync(StoppedRetry, stop); }
+                catch (OperationCanceledException) { return; }
+                continue;
+            }
+            stoppedLogged = false;
             try
             {
                 using var pipe = new NamedPipeClientStream(".", WatcherProtocol.PipeName, PipeDirection.In, PipeOptions.Asynchronous);
@@ -107,7 +132,9 @@ sealed class DropWatch : IDisposable
             {
                 if (failures == 0) Log.Warn($"Drop watcher: can't reach the service ({ex.Message}).");
             }
-            SetState(false, ServiceVersion, ServiceError);
+            var stopped = IsStopped;
+            SetState(false, ServiceVersion, ServiceError, stopped);
+            if (stopped) continue;
             try { await _retryNow.WaitAsync(ServerApi.Backoff(++failures, FirstRetry, MaxRetry), stop); }
             catch (OperationCanceledException) { return; }
         }
@@ -131,10 +158,11 @@ sealed class DropWatch : IDisposable
         }
     }
 
-    void SetState(bool connected, Version? version, string? error) => _ui.Post(_ =>
+    void SetState(bool connected, Version? version, string? error, bool stopped = false) => _ui.Post(_ =>
     {
-        if (connected == Connected && version == ServiceVersion && error == ServiceError) return;
+        if (connected == Connected && stopped == Stopped && version == ServiceVersion && error == ServiceError) return;
         Connected = connected;
+        Stopped = stopped;
         ServiceVersion = version;
         ServiceError = error;
         StateChanged?.Invoke();

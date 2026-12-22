@@ -78,10 +78,13 @@ The group counts some drops (now Divine Orb and Orb of Alchemy; the server's adm
   - It looks only at file names, and passes on only the opens of `poe2frens_*.wav` files: the name, the program's id
     and the time. Every other file open is dropped as soon as its name is seen; nothing is stored.
   - It never touches the game, and the game never waits for it. It doesn't connect to anything: the agent reads from it.
-  - It doesn't update itself: when the agent brings a newer one, the menu offers the update (another admin prompt).
-  - If an install or an update fails, the previous one is put back and started again, and the notification says why. The
-    menu says "stopped" when the service doesn't run, and offers to start it (admin prompt); a restart of the PC does
-    it too. If it doesn't start, reinstall it from the same menu.
+  - It updates with the agent: a new agent brings its drop watcher, and when that one is newer than the installed one, a
+    notice stays on screen (not while you play) with an "Update" button. Windows asks for permission, so the agent never
+    starts it by itself; until you click, the old one keeps counting.
+  - If an install or an update fails, the previous one is put back and started again, and the notification says why. While
+    the service is stopped, a warning stays on screen, also over the game, with a "Start" button (admin prompt; a
+    restart of the PC starts it too). It goes away by itself when the service runs again. "Hide" closes it until the
+    next stop, or the agent's next start. If it doesn't start, reinstall it from the same menu.
   - Remove it from the same menu ("Uninstall the drop watcher").
 
 A drop counts whether it falls from a monster or you drop it from your inventory: both play the sound.

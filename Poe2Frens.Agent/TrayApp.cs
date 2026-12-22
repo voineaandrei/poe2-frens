@@ -83,8 +83,9 @@ sealed class TrayApp : ApplicationContext
         _watchRemoveItem = new ToolStripMenuItem("Uninstall the drop watcher (asks for admin)...", null, async (_, _) => await RunWatcherAsync("uninstall"));
         var dropsMenu = new ToolStripMenuItem("Drops");
         dropsMenu.DropDownItems.AddRange([_dropItem, _watchItem, new ToolStripSeparator(), _watchStartItem, _watchInstallItem, _watchRemoveItem]);
-        dropsMenu.DropDownOpening += (_, _) => UpdateWatchMenu();   // Windows doesn't tell the agent when the service stops or starts
-        _dropWatch.StateChanged += UpdateWatchMenu;
+        dropsMenu.DropDownOpening += (_, _) => UpdateWatchMenu();
+        _dropWatch.StateChanged += () => { UpdateWatchMenu(); UpdateWatchNotice(); };
+        _watchNoticeCheck.Tick += (_, _) => { _watchNoticeCheck.Stop(); UpdateWatchNotice(); };
         _dropWatch.GameOpened += OnDrop;
         UpdateWatchMenu();
         _autostartItem = new ToolStripMenuItem("Start with Windows") { CheckOnClick = true, Checked = _settings.StartWithWindows };
@@ -173,6 +174,7 @@ sealed class TrayApp : ApplicationContext
         _feed.Start();   // after the game monitor: the feed tells the server whether the game runs
         _dropFilter.Start();
         _dropWatch.Start();
+        UpdateWatchNotice();
 
         // First sync right after startup.
         _ = StartupAsync();
@@ -219,6 +221,7 @@ sealed class TrayApp : ApplicationContext
     {
         SchedulePeriodicSync();
         ShowBounties();
+        UpdateWatchNotice();   // a drop watcher update waits for the game's end
     }
 
     /// <summary>The open bounties stay on screen while the game is in front, if the setting is on.</summary>
@@ -341,6 +344,8 @@ sealed class TrayApp : ApplicationContext
             Log.Info($"Update: {release.Tag} downloaded and verified; restarting.");
             window?.Busy($"Installing {release.Tag}; the agent restarts in a moment.");
             window?.Refresh();
+            // An install or a start of the drop watcher runs from the exe the update replaces: let it end.
+            await _watcherRun;
             Updater.Install(folder);
             // Out at once, without the usual cleanup: the exe on disk is the new one now, and a single-file app loads
             // its assemblies lazily from its own path, so any code not loaded yet (WebView2 in the overlay's
@@ -531,8 +536,8 @@ sealed class TrayApp : ApplicationContext
     {
         var installed = DropWatch.Installed;
         var bundled = DropWatch.Bundled;
-        var outdated = _dropWatch.ServiceVersion is { } running && bundled is not null && bundled > running;
-        var stopped = installed && !_dropWatch.Connected && DropWatch.Stopped;
+        var outdated = DropWatch.IsNewer(bundled, DropWatch.InstalledVersion);
+        var stopped = installed && _dropWatch.Stopped;
         _watchItem.Text = Truncate(DropWatch.StateText(installed, _dropWatch.Connected, stopped,
             _dropWatch.ServiceError, _dropWatch.ServiceVersion, _dropsSeen), 120);
         if (_dropQueue.Count > 0) _watchItem.Text += $", {_dropQueue.Count} waiting to be sent";
@@ -544,26 +549,59 @@ sealed class TrayApp : ApplicationContext
         _watchStartItem.Visible = stopped;
         _watchStartItem.Enabled = bundled is not null && !_watcherBusy;
         _watchRemoveItem.Visible = installed;
-        if (outdated && _announcedWatcher != bundled)
-        {
-            _announcedWatcher = bundled;
-            _tray.ShowBalloonTip(8000, "PoE2 Frens", $"A new drop watcher (v{bundled!.ToString(3)}) came with this agent. Update it from the menu (Drops); Windows asks for admin.", ToolTipIcon.Info);
-        }
     }
 
-    Version? _announcedWatcher;
+    readonly WatcherNotices _watchNotices = new();
+    readonly System.Windows.Forms.Timer _watchNoticeCheck = new();
+    WatcherNoticeForm? _watchNoticeForm;   // while a notice is on screen
+    string? _watcherProblem;               // why the last install or start failed
+
+    /// <summary>The notice that stays on screen while the drop watcher is stopped, or older than the one this agent
+    /// brought. Its button asks for admin; the agent never does it by itself, so no prompt comes out of nowhere.</summary>
+    void UpdateWatchNotice()
+    {
+        var bundled = DropWatch.Bundled;
+        var installed = DropWatch.InstalledVersion;
+        var before = _watchNotices.Current;
+        var notice = _watchNotices.Update(DropWatch.Installed && _dropWatch.Stopped, DropWatch.IsNewer(bundled, installed), _watcherBusy, _game.Running, DateTime.UtcNow);
+        if (_watchNotices.LookAgainAt is { } at) Arm(_watchNoticeCheck, at - DateTime.UtcNow);
+        else _watchNoticeCheck.Stop();
+        if (notice != before) Log.Info($"Drop watcher: notice on screen: {notice}.");
+        if (notice == WatcherNotice.None)
+        {
+            _watcherProblem = null;
+            _watchNoticeForm?.Dispose();
+            _watchNoticeForm = null;
+            return;
+        }
+        if (_watchNoticeForm is null)
+        {
+            _watchNoticeForm = new WatcherNoticeForm();
+            _watchNoticeForm.Accepted += async () =>
+                await RunWatcherAsync(DropWatch.IsNewer(DropWatch.Bundled, DropWatch.InstalledVersion) ? "install" : "start");
+            _watchNoticeForm.HideClicked += () => { _watchNotices.Hide(); UpdateWatchNotice(); };
+        }
+        var (title, text, action) = WatcherNotices.Words(notice, bundled, installed, _watcherProblem);
+        _watchNoticeForm.Say(title, text, action, _watcherBusy);
+    }
+
     bool _watcherBusy;   // an install, start or uninstall runs: not a second one at the same time
+    Task _watcherRun = Task.CompletedTask;
 
     /// <summary>Installs, updates, starts or removes the service: the user approves the admin prompt.</summary>
-    async Task RunWatcherAsync(string verb)
+    Task RunWatcherAsync(string verb) => _watcherBusy ? _watcherRun : _watcherRun = RunWatcherOnceAsync(verb);
+
+    async Task RunWatcherOnceAsync(string verb)
     {
-        if (_watcherBusy) return;
         _watcherBusy = true;
         UpdateWatchMenu();
+        UpdateWatchNotice();
         Log.Info($"Drop watcher: {verb} (asking for admin).");
         string? problem;
         try { problem = await DropWatch.RunAsAdminAsync(verb); }
-        finally { _watcherBusy = false; }
+        catch (Exception ex) { problem = ex.Message; }
+        _watcherBusy = false;
+        _watcherProblem = problem;
         if (problem is null) Log.Info($"Drop watcher: {verb} done.");
         else Log.Warn($"Drop watcher: {verb} failed: {problem}");
         _tray.ShowBalloonTip(5000, "PoE2 Frens", problem is null
@@ -577,6 +615,7 @@ sealed class TrayApp : ApplicationContext
             problem is null ? ToolTipIcon.Info : ToolTipIcon.Warning);
         _dropWatch.Start();
         UpdateWatchMenu();
+        UpdateWatchNotice();
     }
 
     // ---------- Item share ----------
@@ -763,7 +802,8 @@ sealed class TrayApp : ApplicationContext
 
     protected override void ExitThreadCore()
     {
-        foreach (var alarm in new[] { _periodicSync, _updateCheck, _dropsUpload }) alarm.Dispose();
+        foreach (var alarm in new[] { _periodicSync, _updateCheck, _dropsUpload, _watchNoticeCheck }) alarm.Dispose();
+        _watchNoticeForm?.Dispose();
         _front?.Dispose();
         _game.Dispose();
         _configWatcher.Dispose();

@@ -15,6 +15,10 @@ static class WatcherProtocol
     public const string DisplayName = "PoE2 Frens drop watcher";
     public const string ExeName = "Poe2Frens.DropWatcher.exe";
 
+    /// <summary>Where the service is installed; only admins can change it.</summary>
+    public static string InstallFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PoE2 Frens Drop Watcher");
+    public static string InstalledExe => Path.Combine(InstallFolder, ExeName);
+
     /// <summary>The sound files the agent's filter copy plays: poe2frens_divine_orb.wav.</summary>
     public static bool IsOurSoundFile(string fileName) =>
         fileName.StartsWith("poe2frens_", StringComparison.OrdinalIgnoreCase) && fileName.EndsWith(".wav", StringComparison.OrdinalIgnoreCase);

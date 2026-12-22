@@ -11,8 +11,8 @@ static class Installer
 {
     public static string Version { get; } = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
 
-    static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PoE2 Frens Drop Watcher");
-    static string InstalledExe => Path.Combine(Folder, WatcherProtocol.ExeName);
+    static string Folder => WatcherProtocol.InstallFolder;
+    static string InstalledExe => WatcherProtocol.InstalledExe;
 
     /// <param name="resultFile">Where to write how it went (the agent runs this elevated and can't read its console).</param>
     public static int Install(string? resultFile)

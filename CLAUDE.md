@@ -37,7 +37,13 @@ this one, in `../server`.
 - Drops come only from the drop watcher service (`Poe2Frens.DropWatcher`, ETW, see README "Drops"); no polling of the
   sound files. `DropWatch` reads its pipe and reconnects with `ServerApi.Backoff`; the service only talks (one JSON
   line per message, `WatcherProtocol.cs`, compiled into both). It never updates itself: the user approves each
-  install, update or start (admin prompt). In a dev build, publish it next to `bin\Debug` (the `dotnet publish` line for it
+  install, update or start (admin prompt), from the menu or from the notice.
+- `WatcherNotices` decides which notice about the drop watcher stays on screen (`WatcherNoticeForm`): stopped (after 15 s,
+  also over the game), or older than the agent's own (`DropWatch.IsNewer`, not while the game runs). Nothing for a
+  friend who never installed it, and nothing changes on screen while an install runs. While the service is stopped,
+  `DropWatch` asks Windows for its state every 5 s instead of trying the pipe. The agent never opens the admin prompt
+  by itself, only on a click.
+- In a dev build, publish the drop watcher next to `bin\Debug` (the `dotnet publish` line for it
   in `publish.ps1`, with `-o` the agent's output folder), or the menu has nothing to install.
 - `ServiceSwap` installs the service's exe: a failed step puts the previous exe back and starts it again. The installer
   is the exe in the zip, not the installed one (only its bytes are copied: an EFS-encrypted exe can't run as LocalService), so a change only to the install needs no new drop watcher version (a
